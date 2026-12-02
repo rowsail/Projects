@@ -1,6 +1,6 @@
 # Fulham Ballast I2C → Modbus RTU Gateway — Hardware Design
 
-Status: **Draft v1.2 — hardware only.** Software and security are out of
+Status: **Draft v1.3 — hardware only.** Software and security are out of
 scope for now; earlier notes on them are parked in `SOFTWARE_NOTES.md`.
 Items marked **[OPEN]** need information from the Fulham ballast
 documentation or a product decision before schematic capture.
@@ -206,8 +206,9 @@ Defined by Fulham. The gateway's RJ12 jack is wired to match.
   rise). Side 1 pull-ups: 2.2–4.7 kΩ to 3.3 V on the short on-board trace.
 * The ISO1640 side 2 is a standard I2C pin (the static-offset output is on
   side 1, facing the ESP32), so it can share a bus with the LTC4311.
-  Confirm on the bench, including with the ballast's own pull-ups
-  **[OPEN: does the ballast have pull-ups, and what value?]**.
+  Confirm on the bench.
+* The ballast has no I2C pull-ups; **the gateway provides them** (both
+  sides of the ISO1640, values above).
 * Keep the cable short; with the accelerator, ~1 m is a reasonable upper
   limit to plan for.
 
@@ -266,6 +267,42 @@ USB is **not isolated**: USB ground = logic ground = bus COM, so a connected
 laptop is tied to the bus common while plugged in. There is no mains hazard
 because the ballast side is isolated. The service guide should recommend
 running the laptop on battery when connecting to an installed unit.
+
+### 6.6 Option: power the gateway from the ballast 5 V (isolated DC-DC)
+
+Instead of bus power, an isolated 5 V → 3.3 V converter (≥ 1500 Vrms) fed
+from the ballast 5 V could power the processor and RS-485 transceiver. The
+signal isolators stay as they are. Estimated loads on the isolated 3.3 V:
+
+| Load                              | Idle      | Transmitting | Design peak |
+|-----------------------------------|-----------|--------------|-------------|
+| ESP32-S3, radio off (80–160 MHz)  | 25–40 mA  | 25–40 mA     | ~100 mA (boot, flash writes) |
+| THVD2450 (quiescent / driving 54 Ω bus load) | ~2 mA | ~40 mA | ~45 mA |
+| ISO1640 + ISO7721 side 1          | ~6 mA     | ~6 mA        | ~6 mA       |
+| LEDs (2–3 at 2 mA)                | ~6 mA     | ~6 mA        | ~10 mA      |
+| DIP pull-ups, bias, misc          | ~2 mA     | ~2 mA        | ~5 mA       |
+| **Total at 3.3 V**                | **~45 mA (0.15 W)** | **~85 mA (0.28 W)** | **~165 mA (0.55 W)** |
+
+Small isolated converters are only 60–75 % efficient at these loads. Adding
+the ballast-side loads fed directly from 5 V (isolator side 2, LTC4311,
+pull-ups: ~6 mA):
+
+| Condition                  | Current from ballast 5 V |
+|----------------------------|--------------------------|
+| Idle                       | **~55–60 mA**            |
+| Transmitting a reply       | **~95–100 mA**           |
+| Design peak                | **~150–160 mA**          |
+| Bus fault (shorted D1/D0 while transmitting) | driver current limit can briefly exceed this; the converter must current-limit and the ESP32-S3 must recover cleanly |
+
+So the ballast 5 V would need to supply **about 150 mA continuous, 200 mA
+with margin**. Candidate converters: TI UCC12040 (5 V in, 3.3 V out,
+500 mW, 3 kVrms) is just short at peak (≈ 150 mA); a TI SN6505B transformer
+driver + ≥ 1500 Vrms transformer + LDO gives more headroom and ~75 %
+efficiency. Ways to reduce: LEDs at 1 mA or off when idle, CPU at 80 MHz.
+
+If adopted: no bus power on the RJ45 (pin 1 unused, standard Modbus data
+pinout), no 24 V PSU and no chain voltage-drop limit. USB power stays ORed
+onto the 3.3 V rail as now. **[OPEN: ballast 5 V current capability]**
 
 ## 7. Processor module — ESP32-S3-WROOM-1U-N8
 
@@ -386,24 +423,24 @@ rated −40 to +125 °C. Items to check in particular:
 Answered: ballast I2C and 5 V are safe, isolate with ≥ 1500 Vrms isolators;
 ballast cannot tolerate 24 V (bus power moved to RJ45 pin 1);
 RJ12 6P6C ballast connector; ballast 5 V power and 5 V logic;
-I2C 40 kHz with accelerator; USB not isolated; binary DIP switches;
+I2C 40 kHz with accelerator; gateway provides the I2C pull-ups; USB not isolated; binary DIP switches;
 −40 to +85 °C.
 
 Still open:
 
 1. RJ12 pinout (from Fulham; needed for the schematic).
-2. Current available from the ballast 5 V pin (need ~5–10 mA).
+2. Current available from the ballast 5 V pin: ~5–10 mA with bus power, or
+   ~150–200 mA to power the whole gateway (section 6.6).
 3. Active level and drive type of `CTRL_CONNECTED` and `BALLAST_READY`.
-4. Does the ballast have its own I2C pull-ups, and what value?
-5. Bus power: is a 24 V PSU at the master acceptable, and is the
+4. Bus power: is a 24 V PSU at the master acceptable, and is the
    non-standard VP-on-pin-1 pinout acceptable (section 3.1)?
-6. Enclosure (to be determined): sets board outline and access to switches,
+5. Enclosure (to be determined): sets board outline and access to switches,
    USB-C and connectors.
 
 ## 14. Next steps
 
 1. Get the RJ12 pinout and remaining ballast details from Fulham
-   (questions 1–4).
+   (questions 1–3).
 2. Schematic capture (KiCad).
 3. BOM costing and availability check.
 4. PCB layout.
