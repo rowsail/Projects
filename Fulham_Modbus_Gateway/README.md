@@ -1,8 +1,8 @@
 # Fulham Ballast I2C → Modbus RTU Gateway — Design Proposal
 
-Status: **Draft v0.3** — architecture and interface definition, based on an
-ESP32-S3 module with an external (U.FL) antenna. **Wi-Fi is not used**; the
-only radio is Bluetooth LE. Items marked **[OPEN]** need
+Status: **Draft v0.4** — architecture and interface definition, based on the
+ESP32-S3-WROOM-1U module. **The product has no RF function**: Wi-Fi and
+Bluetooth are never enabled and no antenna is fitted. Items marked **[OPEN]** need
 information from the Fulham ballast documentation or a product decision
 before schematic capture.
 
@@ -14,6 +14,11 @@ much more power, the ballast interface (section 6) and power/isolation
 Changes from v0.2: Wi-Fi removed. Bluetooth LE remains for commissioning
 (section 9). Firmware updates move to the RS-485 bus. Power budget
 (section 7) recalculated without Wi-Fi; the regulator shrinks to 500 mA.
+
+Changes from v0.3: all RF removed (no BLE). The radio is disabled in
+firmware and the module's U.FL connector is left unconnected (section 8.1).
+Commissioning is by DIP switches and Modbus only; firmware updates are over
+RS-485 (section 9).
 
 ## 1. Purpose
 
@@ -32,9 +37,8 @@ Installation goals:
   patch cables.
 * Two RJ45 jacks per unit so units daisy-chain without tees.
 * Modbus address, baud rate and framing set with DIP switches.
-* Bluetooth LE is available for commissioning from a phone (section 9).
-  Wi-Fi is not used. Modbus RTU over RS-485 stays the primary
-  interface.
+* No RF. All configuration is by DIP switches or over Modbus, and firmware
+  updates are over the RS-485 bus.
 
 ## 2. Block diagram
 
@@ -53,7 +57,7 @@ Installation goals:
    |  UART1 (RS-485 half-duplex mode)        |------ 8-pos DIP: address
    |  I2C0, GPIO in/out                      |------ 4-pos DIP: baud/parity
    |  USB (GPIO19/20) -> programming pads    |------ LEDs (PWR, BUS, BALLAST)
-   |  [U.FL] --pigtail--> bulkhead antenna   |
+   |  [U.FL] not used, no antenna fitted     |
    +-----+-------------------+---------------+
          | I2C (3.3 V)       | CTRL_CONNECTED out / BALLAST_READY in
    ======+===================+=======  isolation barrier (ISO1640 + ISO7721)
@@ -150,7 +154,7 @@ stable for 2 s and the bus is idle.
 
 | Value   | Meaning                                                      |
 |---------|--------------------------------------------------------------|
-| 0       | Use the software address stored in NVS (default 247); can be set over Modbus or BLE |
+| 0       | Use the software address stored in NVS (default 247); can be set over Modbus |
 | 1–247   | Modbus slave address                                         |
 | 248–255 | Invalid → fall back to software address, BUS LED blinks error |
 
@@ -204,7 +208,7 @@ identification). Addresses below are 0-based protocol addresses (add
 
 | Address | Content                                                                  |
 |---------|--------------------------------------------------------------------------|
-| 100     | Status bits: b0 ballast ready, b1 CTRL_CONNECTED state, b2 I2C OK, b3 cache stale, b4 DIP change pending, b5 DIP address invalid, b6 reserved, b7 BLE connection active |
+| 100     | Status bits: b0 ballast ready, b1 CTRL_CONNECTED state, b2 I2C OK, b3 cache stale, b4 DIP change pending, b5 DIP address invalid, b6–b7 reserved |
 | 101     | I2C error count (wraps)                                                  |
 | 102     | Milliseconds since last good ballast poll (saturates at 65535)           |
 | 103     | Modbus CRC/framing error count                                           |
@@ -221,8 +225,8 @@ identification). Addresses below are 0-based protocol addresses (add
 | 200     | Software Modbus address (used when DIP address = 0)                  | 247     |
 | 201     | Controller timeout, seconds (0 = CTRL_CONNECTED always on)           | 10      |
 | 202     | Ballast poll interval, ms                                             | 100     |
-| 203     | BLE mode: 0 off, 1 on for 15 min after power-up, 2 always on         | 1       |
-| 204     | Write 0xA5A5 to save 200–203 to NVS; 0x5A5A to reboot; 0xB007 to enter firmware-update mode (section 9.1) | — |
+| 203     | Reserved                                                             | —       |
+| 204     | Write 0xA5A5 to save 200–202 to NVS; 0x5A5A to reboot; 0xB007 to enter firmware-update mode (section 9.1) | — |
 
 ### 5.4 Discrete inputs and coils
 
@@ -283,12 +287,10 @@ If isolation is dropped (not recommended), the replacements are:
 
 ## 7. Power and isolation
 
-With Wi-Fi unused, the ESP32-S3 draws roughly 25–40 mA at 3.3 V running
-(CPU at 80 MHz is enough), a little more with BLE advertising or connected,
-and short peaks of roughly 100–150 mA during BLE transmit. These are
-estimates to confirm on the prototype. That is still more than a small MCU,
-and more than a ballast aux output may provide, so the recommended scheme
-stays:
+With the radio never enabled, the ESP32-S3 draws roughly 25–40 mA at 3.3 V
+with the CPU at 80 MHz (enough for this job), with no large transmit peaks.
+This is an estimate to confirm on the prototype. It is still more than a
+ballast aux output may provide, so the recommended scheme stays:
 
 **Bus-powered gateway, isolated ballast side.**
 
@@ -296,7 +298,7 @@ stays:
   pin 7 (VP) / pin 8 (COM). Each gateway takes power from the bus.
 * Input: reverse-polarity protection, PTC fuse (~500 mA hold), TVS (SMBJ33A),
   then a wide-input buck regulator to 3.3 V, ≥ 500 mA (e.g. TI LMR36506,
-  60 V / 0.6 A, or similar). Add ~47 µF bulk on 3.3 V for BLE transmit bursts.
+  60 V / 0.6 A, or similar). Espressif recommends a supply able to deliver ≥ 500 mA to the module; add ~22 µF bulk on 3.3 V.
 * The bus (D1/D0, VP, COM) is one SELV domain shared by all gateways and the
   PSU, so the RS-485 transceiver does not need isolation.
 * Each gateway isolates itself from its ballast with **ISO1640 + ISO7721**,
@@ -311,10 +313,9 @@ the isolators' ballast side)? If not, add a small isolated DC-DC
 
 Pins 7 and 8 are single 24 AWG conductors (≈ 0.084 Ω/m each, 0.17 Ω/m loop).
 
-| Case                    | Avg per node at 24 V | 32 nodes | Drop over 100 m, all load at far end |
-|-------------------------|----------------------|----------|--------------------------------------|
-| BLE off                 | ~0.15 W (6 mA)       | ~0.2 A   | ~3.4 V                               |
-| BLE advertising / connected | ~0.2 W (8 mA)    | ~0.26 A  | ~4.4 V                               |
+| Avg per node at 24 V | 32 nodes | Drop over 100 m, all load at far end |
+|----------------------|----------|--------------------------------------|
+| ~0.15 W (6 mA)       | ~0.2 A   | ~3.4 V                               |
 
 With a 24 V supply and a buck that runs down to ~6 V there is a large margin,
 so long chains can be powered from one supply. A 12 V supply also works for
@@ -322,8 +323,8 @@ shorter chains. Confirm these numbers on the prototype.
 
 ## 8. MCU — ESP32-S3-WROOM-1U
 
-**ESP32-S3-WROOM-1U-N8** (8 MB flash, no PSRAM needed), the U.FL
-antenna-connector version of the WROOM-1.
+**ESP32-S3-WROOM-1U-N8** (8 MB flash, no PSRAM needed), used purely as a
+microcontroller module. The radio is never enabled.
 
 * **UART1** in RS-485 half-duplex mode: RTS drives the transceiver DE,
   and the hardware RX timeout (`uart_set_rx_timeout`, in character times)
@@ -334,8 +335,8 @@ antenna-connector version of the WROOM-1.
 * **NVS** (flash key/value store) for configuration.
 * Task watchdog plus interrupt watchdog enabled.
 * Firmware: **ESP-IDF** with Espressif's **esp-modbus** component (Modbus
-  RTU slave) and the **NimBLE** Bluetooth host. Wi-Fi is disabled in the
-  build configuration, which saves flash and RAM.
+  RTU slave). The Wi-Fi and Bluetooth components are excluded from the build,
+  so no firmware path can turn the radio on (this also saves flash and RAM).
 * **Programming/debug**: native USB (GPIO19/20) brought to a Tag-Connect
   TC2030 footprint or a small USB-C used only for factory programming. The
   built-in USB-Serial/JTAG gives both flashing and debugging with no
@@ -345,45 +346,22 @@ antenna-connector version of the WROOM-1.
   temperature; Espressif offers module variants with different temperature
   grades.
 
-### 8.1 Antenna (U.FL)
+### 8.1 RF: none
 
-* The U.FL is the right choice for BLE here: the gateway will usually be
-  inside a metal fixture, where a PCB antenna would barely work. Run a U.FL-to-RP-SMA
-  (or SMA) bulkhead pigtail to the enclosure or fixture wall and mount the
-  antenna outside the metal.
-* The module has no on-board antenna, so no PCB antenna keep-out is needed
-  and the module can sit anywhere on the board.
-* U.FL connectors are rated for only ~30 mating cycles and pull out under
-  vibration. Fit the pigtail at assembly, retain the cable (tie point or
-  adhesive), and do not ask installers to plug/unplug it.
-* **Certification**: the module's FCC/IC/CE approvals cover only the antenna
-  types and maximum gains listed in Espressif's filing. Pick an antenna from
-  that list (or of the same type and equal or lower gain). A different
-  antenna means additional certification testing.
+* The module's U.FL connector is left unconnected and no antenna is fitted.
+  With the radio never enabled, an unterminated U.FL is harmless.
+* No antenna keep-out or RF layout rules apply; the module can sit anywhere
+  on the board.
+* Regulatory: with the radio never enabled, the product should be assessed
+  as an unintentional radiator (e.g. FCC Part 15 Subpart B, CE EMC) rather
+  than a radio device. Confirm with the compliance lab, and be ready to show
+  that the shipped firmware cannot enable the radio.
+* Because the RF section is unused, a chip-down ESP32-S3 or a non-radio MCU
+  would do the same job for less. The module is kept for now as specified.
 
-## 9. Bluetooth LE and firmware updates
+## 9. Firmware update over RS-485
 
-Bluetooth LE is an add-on; the gateway is fully functional with it off.
-Wi-Fi is not used.
-
-| Feature        | Transport | Purpose                                                            |
-|----------------|-----------|--------------------------------------------------------------------|
-| Commissioning  | BLE       | Phone app reads status and ballast registers, sets the software address, and identifies the unit (blink) without opening the fixture |
-| Diagnostics    | BLE       | Read the same register map as Modbus, plus error counters          |
-
-* BLE mode (register 203) defaults to **on for 15 minutes after power-up**:
-  installers get a window to commission, and the radio is quiet afterwards.
-  It can also be enabled over Modbus.
-* Security: BLE pairing with a per-unit passkey printed on the label. Writes
-  over BLE require a paired connection.
-* **[OPEN]** Is BLE commissioning wanted at all? If not, the radio and U.FL
-  connector are unused and a smaller part (e.g. ESP32-S3 chip-down, or a
-  non-radio MCU) would be cheaper.
-
-### 9.1 Firmware update over RS-485
-
-Without Wi-Fi, updating installed units over BLE would mean visiting each
-one with a phone. Updating over the Modbus bus is more practical:
+With no RF, firmware is updated over the Modbus bus:
 
 * Writing 0xB007 to holding register 204 puts the unit in update mode. The
   host then sends the image in blocks with FC16 to a reserved register
@@ -396,6 +374,7 @@ one with a phone. Updating over the Modbus bus is more practical:
   production.
 * At 115200 baud a ~1 MB image takes about 2 minutes per unit. Updates are
   addressed to one unit at a time, so the rest of the bus keeps working.
+* Factory programming and recovery use the USB pads (section 8).
 
 ## 10. Indicators
 
@@ -404,7 +383,7 @@ one with a phone. Updating over the Modbus bus is more practical:
 | PWR (green, jack A)    | On = powered; slow blink = invalid DIP address                             |
 | BUS (yellow, jack A/B) | Flash on each frame addressed to this unit; fast blink = CRC errors        |
 | BALLAST (green/red)    | Green = ready and I2C OK; red = I2C failure; off = ballast not ready       |
-| All                    | Blink together = Identify (coil 1 or BLE)                                  |
+| All                    | Blink together = Identify (coil 1)                                         |
 
 ## 11. Open questions for Fulham / product
 
@@ -418,11 +397,10 @@ one with a phone. Updating over the Modbus bus is more practical:
    `CTRL_CONNECTED` and `BALLAST_READY`.
 5. Ballast connector type and pinout on the Fulham side.
 6. Bus power: is a 24 V PSU at the master acceptable (section 7)?
-7. Is BLE commissioning wanted (section 9)? If not, the radio module is unnecessary.
-8. In-fixture ambient temperature, for the module's temperature grade.
-9. DIP switches vs. decimal rotary switches for the address (section 4.1).
-10. Enclosure: DIN rail, inside the fixture, or surface mount? This sets the
-    board outline, switch access, and where the antenna bulkhead goes.
+7. In-fixture ambient temperature, for the module's temperature grade.
+8. DIP switches vs. decimal rotary switches for the address (section 4.1).
+9. Enclosure: DIN rail, inside the fixture, or surface mount? This sets the
+   board outline and switch access.
 
 ## 12. Next steps
 
@@ -430,9 +408,8 @@ one with a phone. Updating over the Modbus bus is more practical:
    spec).
 2. Schematic capture (KiCad) and BOM costing.
 3. Firmware (ESP-IDF + esp-modbus): Modbus RTU slave, I2C poll/cache, DIP
-   handling, NVS config, then firmware update over RS-485 and BLE
-   commissioning. Can be prototyped
+   handling, NVS config, then firmware update over RS-485. Can be prototyped
    now on an **ESP32-S3-DevKitC-1U** with a THVD2450 breakout, using a stub
    ballast register model until hardware is available.
-4. Measure real current draw (BLE off/on) to confirm the chain power
+4. Measure real current draw to confirm the chain power
    budget in section 7.1.
