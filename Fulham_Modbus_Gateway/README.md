@@ -1,6 +1,6 @@
 # Fulham Ballast I2C → Modbus RTU Gateway — Design Proposal
 
-Status: **Draft v0.4** — architecture and interface definition, based on the
+Status: **Draft v0.5** — architecture and interface definition, based on the
 ESP32-S3-WROOM-1U module. **The product has no RF function**: Wi-Fi and
 Bluetooth are never enabled and no antenna is fitted. Items marked **[OPEN]** need
 information from the Fulham ballast documentation or a product decision
@@ -20,6 +20,11 @@ firmware and the module's U.FL connector is left unconnected (section 8.1).
 Commissioning is by DIP switches and Modbus only; firmware updates are over
 RS-485 (section 9).
 
+Changes from v0.4: a **USB-C port** is exposed for firmware updates and
+configuration over a serial console (section 9). USB can power the board on
+its own for bench setup (section 7.2). Firmware update over RS-485 becomes
+optional (section 9.5).
+
 ## 1. Purpose
 
 A small board that sits beside a Fulham ballast, talks to it over I2C, and
@@ -37,32 +42,35 @@ Installation goals:
   patch cables.
 * Two RJ45 jacks per unit so units daisy-chain without tees.
 * Modbus address, baud rate and framing set with DIP switches.
-* No RF. All configuration is by DIP switches or over Modbus, and firmware
-  updates are over the RS-485 bus.
+* No RF. Configuration is by DIP switches, over Modbus, or from a laptop on
+  the USB-C port. Firmware updates are over USB-C.
 
 ## 2. Block diagram
 
 ```
-          RJ45 "BUS A"   RJ45 "BUS B"
-             |  |  |       |  |  |
-             +--+--+-------+--+--+    (pins 4,5,7,8 wired straight through)
-                |  D1/D0         | VP (12-24 V), COM
-   +------------+--------------+ |   +----------------------------+
-   | TVS + THVD2450 RS-485     | +---| Buck 24 V -> 3.3 V, 0.5 A  |
-   | (+/-70 V fault protected) |     +-------------+--------------+
-   +------------+--------------+---[DIP: 120R term]  | 3V3
-                | RX / TX / DE(RTS)  [DIP: bias]     |
-   +------------+----------------------------+       |
-   |  ESP32-S3-WROOM-1U (3.3 V, NOT 5 V tol.) |<------+
-   |  UART1 (RS-485 half-duplex mode)        |------ 8-pos DIP: address
-   |  I2C0, GPIO in/out                      |------ 4-pos DIP: baud/parity
-   |  USB (GPIO19/20) -> programming pads    |------ LEDs (PWR, BUS, BALLAST)
-   |  [U.FL] not used, no antenna fitted     |
-   +-----+-------------------+---------------+
-         | I2C (3.3 V)       | CTRL_CONNECTED out / BALLAST_READY in
-   ======+===================+=======  isolation barrier (ISO1640 + ISO7721)
-         | I2C (ballast VREF)|  levels set by ballast VREF (3.3 V or 5 V)
-   +-----+-------------------+-----+
+          RJ45 "BUS A"   RJ45 "BUS B"                      USB-C
+             |  |  |       |  |  |                        (device, CC 5.1k)
+             +--+--+-------+--+--+                          |        |
+                |  D1/D0         | VP 12-24 V, COM          | VBUS   | D+/D-
+                |                |                          |        | (ESD)
+   +------------+------------+   |  +-----------------+  +--+-----+ |
+   | TVS + THVD2450 RS-485   |   +--| Buck -> 3.3 V   |  | LDO    | |
+   | (+/-70 V fault prot.)   |      | 0.5 A           |  | 3.3 V  | |
+   +--+---------+------------+      +--------+--------+  +--+-----+ |
+      |         | RX/TX/DE(RTS)              |              |       |
+  [DIP: TERM,   |                      ideal diode     ideal diode  |
+   BIAS]        |                            +------+-------+       |
+                |                                   | 3V3           |
+   +------------+-----------------------------------+--+            |
+   |  ESP32-S3-WROOM-1U (3.3 V, NOT 5 V tolerant)      |            |
+   |  UART1 RS-485 mode     USB-Serial/JTAG (GPIO19/20)|------------+
+   |  I2C0, GPIO            radio disabled, U.FL unused|
+   +--+-----------+------------+-----------------------+
+      | I2C       | CTRL_CONN, |  8-pos DIP address, 4-pos DIP baud/framing,
+      | (3.3 V)   | READY      |  LEDs (PWR, BUS, BALLAST)
+   ===+===========+===  isolation barrier (ISO1640 + ISO7721)
+      | I2C       |      levels set by ballast VREF (3.3 V or 5 V)
+   +--+-----------+----------------+
    |       Ballast connector       |  VREF, GND, SDA, SCL, CTRL_CONN, READY
    +-------------------------------+
 ```
@@ -298,7 +306,9 @@ ballast aux output may provide, so the recommended scheme stays:
   pin 7 (VP) / pin 8 (COM). Each gateway takes power from the bus.
 * Input: reverse-polarity protection, PTC fuse (~500 mA hold), TVS (SMBJ33A),
   then a wide-input buck regulator to 3.3 V, ≥ 500 mA (e.g. TI LMR36506,
-  60 V / 0.6 A, or similar). Espressif recommends a supply able to deliver ≥ 500 mA to the module; add ~22 µF bulk on 3.3 V.
+  60 V / 0.6 A, or similar). Espressif recommends a supply able to deliver
+  ≥ 500 mA to the module; add ~22 µF bulk on 3.3 V.
+* The buck output is ORed with the USB supply (section 7.2).
 * The bus (D1/D0, VP, COM) is one SELV domain shared by all gateways and the
   PSU, so the RS-485 transceiver does not need isolation.
 * Each gateway isolates itself from its ballast with **ISO1640 + ISO7721**,
@@ -321,6 +331,33 @@ With a 24 V supply and a buck that runs down to ~6 V there is a large margin,
 so long chains can be powered from one supply. A 12 V supply also works for
 shorter chains. Confirm these numbers on the prototype.
 
+### 7.2 USB power
+
+* USB VBUS (5 V) → small 3.3 V LDO (e.g. TLV75733P, 1 A). Its output and the
+  buck output each feed the 3.3 V rail through an ideal diode
+  (**LM66100**, ~tens of mV drop at this current).
+* Result: the board runs from USB alone (bench configuration or updating a
+  unit before installation), from the bus alone, or from both. Neither source
+  can back-feed the other: USB can't power the RS-485 chain and the board
+  never drives VBUS.
+* The 3.3 V rail powers the ISO1640/ISO7721 gateway side, so USB-only
+  operation can still talk to a connected, powered ballast.
+* A divider from VBUS to a GPIO lets firmware detect that USB is attached.
+
+### 7.3 USB ground and the bus
+
+The USB ground is the gateway's logic ground, which is the bus COM. Plugging
+in a laptop therefore connects the laptop's ground to the RS-485 bus common
+while it's attached. The ballast side stays isolated, so there is no mains
+hazard, but a laptop on an earthed charger can inject noise or ground
+current into the bus during service.
+
+* Default: accept this, and recommend in the service guide that laptops run
+  on battery when connected to an installed unit.
+* **[OPEN]** If that isn't acceptable, add a full-speed USB isolator (e.g.
+  ADuM3160/ADuM4160; the ESP32-S3 USB is 12 Mb/s full-speed, which these
+  support) plus a small isolated supply. This adds roughly US$5–8 per board.
+
 ## 8. MCU — ESP32-S3-WROOM-1U
 
 **ESP32-S3-WROOM-1U-N8** (8 MB flash, no PSRAM needed), used purely as a
@@ -337,10 +374,10 @@ microcontroller module. The radio is never enabled.
 * Firmware: **ESP-IDF** with Espressif's **esp-modbus** component (Modbus
   RTU slave). The Wi-Fi and Bluetooth components are excluded from the build,
   so no firmware path can turn the radio on (this also saves flash and RAM).
-* **Programming/debug**: native USB (GPIO19/20) brought to a Tag-Connect
-  TC2030 footprint or a small USB-C used only for factory programming. The
-  built-in USB-Serial/JTAG gives both flashing and debugging with no
-  USB-UART chip. Add BOOT (GPIO0) and EN pads/buttons.
+* **USB**: the native USB pins (GPIO19/20) go to the external USB-C port
+  (section 9). The built-in USB-Serial/JTAG peripheral gives a serial port
+  and flashing with no USB-UART chip. BOOT (GPIO0) and EN are on internal
+  test pads only, for recovery.
 * **Temperature [OPEN]**: luminaire interiors run hot. Check the ambient
   rating of the chosen WROOM-1U variant against the measured in-fixture
   temperature; Espressif offers module variants with different temperature
@@ -359,22 +396,94 @@ microcontroller module. The radio is never enabled.
 * Because the RF section is unused, a chip-down ESP32-S3 or a non-radio MCU
   would do the same job for less. The module is kept for now as specified.
 
-## 9. Firmware update over RS-485
+## 9. USB-C: firmware update and serial configuration
 
-With no RF, firmware is updated over the Modbus bus:
+### 9.1 Hardware
+
+* USB 2.0 Type-C receptacle (16-pin, e.g. GCT USB4105). The board is a USB
+  device only: **5.1 kΩ pull-downs on CC1 and CC2** so C-to-C cables and
+  chargers provide VBUS. No USB-PD.
+* D+/D− from both connector orientations tied together and routed as a
+  90 Ω differential pair to GPIO19/20, following Espressif's hardware design
+  guidelines for the USB pins.
+* ESD/TVS on D+, D− and VBUS (e.g. USBLC6-2SC6), placed at the connector.
+* Mount the connector so it's reachable without removing the gateway: on the
+  enclosure edge next to the DIP switches, with a dust plug.
+  **[OPEN]** Where the port ends up depends on the enclosure and whether the
+  unit is inside the fixture (section 11).
+* The host sees a standard USB CDC serial port (plus a JTAG interface).
+  No driver is needed on current Windows, macOS or Linux.
+
+### 9.2 Serial configuration console
+
+When a terminal opens the USB serial port, the firmware offers a simple
+line-based command console. It covers the same settings as the Modbus
+configuration registers (section 5.3) and uses the same NVS storage, so
+either path can be used.
+
+| Command                         | Action                                                        |
+|---------------------------------|---------------------------------------------------------------|
+| `status`                        | Firmware version, serial number, active address/baud/framing and their source (DIP or NVS), ballast ready, I2C/Modbus error counters, supply voltage |
+| `get` / `set <name> <value>`    | Read or change `address`, `baud`, `framing`, `ctrl_timeout`, `poll_ms` |
+| `save` / `defaults`             | Save settings to NVS / restore factory settings              |
+| `ballast dump`                  | Print all 32 ballast registers                                |
+| `ballast read <reg>` / `write <reg> <val>` | Single ballast register access (same rules as Modbus writes) |
+| `identify`                      | Blink LEDs (same as coil 1)                                   |
+| `update`                        | Enter firmware-update mode (section 9.3)                      |
+| `reboot`                        | Restart                                                       |
+
+* The DIP-switch rule still applies: non-zero DIP settings override the
+  saved values, and `status` shows which one is in force, so there is never
+  doubt about why a setting isn't taking effect.
+* Add a `--json` output mode so a PC configuration tool can drive the same
+  console later without a second protocol.
+* Modbus keeps running while the console is in use.
+* **[OPEN]** Should configuration changes over USB need a PIN or password?
+  Physical access is already required, so the default proposal is no.
+
+### 9.3 Firmware update over USB
+
+Two paths:
+
+1. **Field update (normal)**: a small PC tool (or `update` in the console
+   followed by a file transfer) streams the signed image over the USB serial
+   port into the inactive OTA partition (ESP-IDF dual-partition OTA). The
+   gateway keeps serving Modbus during the transfer and reboots only at the
+   end (about 1 s outage). The new image must confirm itself after boot or
+   the bootloader rolls back to the old one. A ~1 MB image takes roughly
+   10–30 s at USB full speed.
+2. **Factory programming and recovery**: `esptool` through the ESP32-S3 ROM
+   bootloader. Over the USB-Serial/JTAG port, esptool can reset the chip into
+   download mode itself, so no BOOT button is needed. This also recovers a
+   unit whose application is damaged.
+
+### 9.4 Security of an exposed port
+
+Anyone with a laptop can reach this port, so production units should have:
+
+* **Secure boot v2**: only firmware signed with your key will run.
+* **Flash encryption** (release mode): firmware and settings can't be read
+  out or altered by direct flash access.
+* **Secure download mode**: the ROM bootloader accepts only a restricted
+  command set, so it can't be used to read flash.
+* JTAG debugging disabled by eFuse in production; the USB serial function
+  stays enabled.
+
+These are one-way eFuse settings, so the signing-key handling and the
+production provisioning procedure need to be defined before the first
+production run. Development boards are left unfused.
+
+### 9.5 Firmware update over RS-485 (optional)
+
+USB-C makes this unnecessary for single units. It is kept as an option for
+updating many installed units from the Modbus master without visiting each
+one. **[OPEN]** Keep or drop.
 
 * Writing 0xB007 to holding register 204 puts the unit in update mode. The
   host then sends the image in blocks with FC16 to a reserved register
-  window, followed by a CRC/length check and a commit command. (Block
-  layout to be defined in the firmware spec.)
-* The image goes into the inactive OTA partition (ESP-IDF dual-partition
-  OTA). The new image must confirm itself after boot or the bootloader rolls
-  back to the old one.
-* Images are signed (secure boot v2) and flash encryption is enabled in
-  production.
-* At 115200 baud a ~1 MB image takes about 2 minutes per unit. Updates are
-  addressed to one unit at a time, so the rest of the bus keeps working.
-* Factory programming and recovery use the USB pads (section 8).
+  window, followed by a CRC/length check and a commit command.
+* Same OTA partition, signing and rollback as section 9.3.
+* At 115200 baud a ~1 MB image takes about 2 minutes per unit.
 
 ## 10. Indicators
 
@@ -383,7 +492,8 @@ With no RF, firmware is updated over the Modbus bus:
 | PWR (green, jack A)    | On = powered; slow blink = invalid DIP address                             |
 | BUS (yellow, jack A/B) | Flash on each frame addressed to this unit; fast blink = CRC errors        |
 | BALLAST (green/red)    | Green = ready and I2C OK; red = I2C failure; off = ballast not ready       |
-| All                    | Blink together = Identify (coil 1)                                         |
+| All                    | Blink together = Identify (coil 1 or `identify` command)                   |
+| PWR                    | Double blink every 2 s = USB host connected                                |
 
 ## 11. Open questions for Fulham / product
 
@@ -400,7 +510,11 @@ With no RF, firmware is updated over the Modbus bus:
 7. In-fixture ambient temperature, for the module's temperature grade.
 8. DIP switches vs. decimal rotary switches for the address (section 4.1).
 9. Enclosure: DIN rail, inside the fixture, or surface mount? This sets the
-   board outline and switch access.
+   board outline and access to the switches and USB-C port.
+10. USB ground: accept a non-isolated USB port, or add a USB isolator
+    (section 7.3)?
+11. PIN/password for configuration over USB (section 9.2)?
+12. Keep firmware update over RS-485 as well as USB (section 9.5)?
 
 ## 12. Next steps
 
@@ -408,7 +522,8 @@ With no RF, firmware is updated over the Modbus bus:
    spec).
 2. Schematic capture (KiCad) and BOM costing.
 3. Firmware (ESP-IDF + esp-modbus): Modbus RTU slave, I2C poll/cache, DIP
-   handling, NVS config, then firmware update over RS-485. Can be prototyped
+   handling, NVS config, USB serial console and USB firmware update, then
+   (optionally) update over RS-485. Can be prototyped
    now on an **ESP32-S3-DevKitC-1U** with a THVD2450 breakout, using a stub
    ballast register model until hardware is available.
 4. Measure real current draw to confirm the chain power
