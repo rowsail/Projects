@@ -1,6 +1,6 @@
 # Fulham Ballast I2C → Modbus RTU Gateway — Design Proposal
 
-Status: **Draft v0.5** — architecture and interface definition, based on the
+Status: **Draft v0.6** — architecture and interface definition, based on the
 ESP32-S3-WROOM-1U module. **The product has no RF function**: Wi-Fi and
 Bluetooth are never enabled and no antenna is fitted. Items marked **[OPEN]** need
 information from the Fulham ballast documentation or a product decision
@@ -24,6 +24,10 @@ Changes from v0.4: a **USB-C port** is exposed for firmware updates and
 configuration over a serial console (section 9). USB can power the board on
 its own for bench setup (section 7.2). Firmware update over RS-485 becomes
 optional (section 9.5).
+
+Changes from v0.5: firmware update over RS-485 dropped. Firmware is updated
+only through the USB-C port (section 9.3). Modbus has no firmware-update
+function.
 
 ## 1. Purpose
 
@@ -234,7 +238,7 @@ identification). Addresses below are 0-based protocol addresses (add
 | 201     | Controller timeout, seconds (0 = CTRL_CONNECTED always on)           | 10      |
 | 202     | Ballast poll interval, ms                                             | 100     |
 | 203     | Reserved                                                             | —       |
-| 204     | Write 0xA5A5 to save 200–202 to NVS; 0x5A5A to reboot; 0xB007 to enter firmware-update mode (section 9.1) | — |
+| 204     | Write 0xA5A5 to save 200–202 to NVS; 0x5A5A to reboot | — |
 
 ### 5.4 Discrete inputs and coils
 
@@ -473,18 +477,6 @@ These are one-way eFuse settings, so the signing-key handling and the
 production provisioning procedure need to be defined before the first
 production run. Development boards are left unfused.
 
-### 9.5 Firmware update over RS-485 (optional)
-
-USB-C makes this unnecessary for single units. It is kept as an option for
-updating many installed units from the Modbus master without visiting each
-one. **[OPEN]** Keep or drop.
-
-* Writing 0xB007 to holding register 204 puts the unit in update mode. The
-  host then sends the image in blocks with FC16 to a reserved register
-  window, followed by a CRC/length check and a commit command.
-* Same OTA partition, signing and rollback as section 9.3.
-* At 115200 baud a ~1 MB image takes about 2 minutes per unit.
-
 ## 10. Indicators
 
 | LED                    | Behavior                                                                   |
@@ -514,7 +506,6 @@ one. **[OPEN]** Keep or drop.
 10. USB ground: accept a non-isolated USB port, or add a USB isolator
     (section 7.3)?
 11. PIN/password for configuration over USB (section 9.2)?
-12. Keep firmware update over RS-485 as well as USB (section 9.5)?
 
 ## 12. Next steps
 
@@ -522,8 +513,8 @@ one. **[OPEN]** Keep or drop.
    spec).
 2. Schematic capture (KiCad) and BOM costing.
 3. Firmware (ESP-IDF + esp-modbus): Modbus RTU slave, I2C poll/cache, DIP
-   handling, NVS config, USB serial console and USB firmware update, then
-   (optionally) update over RS-485. Can be prototyped
+   handling, NVS config, USB serial console and USB firmware update. Can be
+   prototyped
    now on an **ESP32-S3-DevKitC-1U** with a THVD2450 breakout, using a stub
    ballast register model until hardware is available.
 4. Measure real current draw to confirm the chain power
