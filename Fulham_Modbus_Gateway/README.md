@@ -1,6 +1,6 @@
 # Fulham Ballast I2C → Modbus RTU Gateway — Hardware Design
 
-Status: **Draft v0.8 — hardware only.** Software and security are out of
+Status: **Draft v0.9 — hardware only.** Software and security are out of
 scope for now; earlier notes on them are parked in `SOFTWARE_NOTES.md`.
 Items marked **[OPEN]** need information from the Fulham ballast
 documentation or a product decision before schematic capture.
@@ -13,7 +13,7 @@ two discrete signals, and connects to an RS-485 Modbus RTU bus.
 | Interface        | Hardware                                                          |
 |------------------|-------------------------------------------------------------------|
 | Bus              | RS-485, 2 × RJ45 (daisy chain), Modbus standard pinout             |
-| Bus power        | 12–24 V on RJ45 pin 7, common on pin 8                            |
+| Bus power        | 12–24 V on RJ45 **pin 1**, common on pin 8 (moved from pin 7, section 3.1) |
 | Ballast          | RJ12 (6P6C): 5 V, GND, I2C (40 kHz, 5 V logic), `CTRL_CONNECTED` (out), `BALLAST_READY` (in); isolated, I2C accelerator on ballast side |
 | Configuration    | Binary DIP switches: 8-pos (address), 4-pos (baud/framing), 2-pos (termination/bias) |
 | Service          | USB-C (device, not isolated), for firmware loading and a serial console |
@@ -57,39 +57,55 @@ two discrete signals, and connects to an RS-485 Modbus RTU bus.
 
 ## 3. RS-485 / RJ45 interface
 
-### 3.1 Pinout — Modbus standard RJ45
+### 3.1 Pinout — Modbus RJ45 data pins, bus power moved to pin 1
 
-The *Modbus over Serial Line Specification V1.02* defines an RJ45 pinout.
-Using it keeps the gateway compatible with other Modbus RJ45 equipment.
+The *Modbus over Serial Line Specification V1.02* RJ45 pinout puts D1/D0 on
+pins 4/5, optional power (VP) on pin 7 and common on pin 8. This design keeps
+the data and common pins but **moves VP to pin 1**:
 
-| RJ45 pin | Signal | Notes                                                |
-|---------:|--------|------------------------------------------------------|
-| 1, 2, 6  | —      | Not connected                                        |
-| 3        | PMC    | Optional in the spec, not used (NC)                  |
-| 4        | D1     | "B / +" line → transceiver **A** (non-inverting) pin |
-| 5        | D0     | "A / −" line → transceiver **B** (inverting) pin     |
-| 7        | VP     | Bus power 12–24 V                                    |
-| 8        | COM    | Signal and power common                              |
-| Shell    | Shield | To chassis via 1 nF/2 kV ‖ 1 MΩ                       |
+| RJ45 pin   | Signal | Notes                                                   |
+|-----------:|--------|---------------------------------------------------------|
+| 1          | VP     | Bus power 12–24 V (**not** pin 7 as in the Modbus spec) |
+| 2, 3, 6, 7 | —      | Not connected                                           |
+| 4          | D1     | "B / +" line → transceiver **A** (non-inverting) pin    |
+| 5          | D0     | "A / −" line → transceiver **B** (inverting) pin        |
+| 8          | COM    | Signal and power common                                 |
+| Shell      | Shield | To chassis via 1 nF/2 kV ‖ 1 MΩ                          |
 
-* Pins 4/5 are one twisted pair (blue); pins 7/8 another (brown).
-* T568A and T568B differ only on pins 1, 2, 3 and 6, so **any
-  straight-through Cat5e/Cat6 patch cable works**. 10/100 crossover cables
-  also work. *Gigabit* crossover cables swap 4/5 with 7/8 and must not be
-  used (the transceiver's ±70 V rating survives it).
+**Why pin 1:** the ballast cable is RJ12, and an RJ12 (6-position) plug fits
+into an RJ45 jack, where it contacts only RJ45 pins 2–7. The ballast cannot
+tolerate 24 V. With VP on pin 1 and COM on pin 8, a ballast cable plugged
+into a bus jack by mistake can never reach bus power (see section 5.2 for
+the rest of that case).
+
+Consequences:
+
+* **Third-party Modbus RJ45 equipment:** data still works with standard
+  devices. Bus power does not: a standard device won't take power from
+  pin 1, and a standard master supplying VP on pin 7 won't power these
+  gateways (pin 7 is unconnected here, so nothing is shorted either).
+* **Cables:** use straight-through Cat5e/Cat6 patch cables. T568A and T568B
+  both carry pin 1 straight through, so either works. **Crossover cables
+  (10/100 or gigabit) will not work**: they move pin 1 to pin 3, so the next
+  unit gets no power. Nothing is damaged; the unit just stays dark.
+* Pin 1 and pin 8 are not a twisted pair. For DC power this is acceptable;
+  D1/D0 keep their own twisted pair (pins 4/5, blue).
+* PoE mis-plug: Mode A puts PoE on pins 1/2 vs 3/6; with 3/6 unconnected
+  there's no return path. Mode B puts it on 4/5 vs 7/8; the transceiver's
+  ±70 V rating covers that.
 * Modbus D1 is the "+" line and goes to the pin most transceiver datasheets
   call **A**. Get this right once on the PCB and installers can't get it
   wrong.
 
 ### 3.2 Jacks and daisy chain
 
-* Two shielded jacks wired in parallel pin for pin (4, 5, 7, 8, shield).
+* Two shielded jacks wired in parallel pin for pin (1, 4, 5, 8, shield).
   The stub to the transceiver is a few mm, so the chain is electrically a
   true daisy chain.
 * Part: 2×1 ganged RJ45 with LEDs (e.g. Amphenol RJHSE-538x-02 family) or two
   single shielded jacks with LEDs. No magnetics (these are not Ethernet
   jacks).
-* Pins 7/8 carry the whole chain's power current through the board. Size the
+* Pins 1/8 carry the whole chain's power current through the board. Size the
   jack-to-jack copper for ≥ 1.5 A.
 * Label "MODBUS — NOT ETHERNET". Coloured jacks or an overlay help.
 
@@ -108,7 +124,7 @@ are signal level, so any standard DIP switch is fine.
 * **TI THVD2450** (THVD2410 if a slower edge rate is preferred): 3–5.5 V,
   1/8 unit load, receiver fail-safe, **±70 V bus fault protection**. The
   fault rating covers RJ45 mis-plugging into PoE equipment (up to 57 V
-  between pairs) and a gigabit crossover cable putting VP on the data lines.
+  between pairs).
 * **SM712** asymmetric TVS (−7 / +12 V) on D1/D0, at the jacks.
 * DE and /RE tied together and driven by one GPIO.
 
@@ -156,32 +172,45 @@ only feeds the ballast side of the isolation barrier, roughly 5–10 mA.
 
 ### 5.2 RJ12 pinout — proposal (**pinout to be determined**)
 
-**Mis-plug risk:** an RJ12 (6-position) plug fits physically into an RJ45
-(8-position) jack, landing on RJ45 pins 2–7. With the ballast port and the
-two bus ports on the same board, an installer can plug the ballast cable
-into a bus jack. The pinout should limit the damage from that:
+**Mis-plug risk:** an RJ12 plug fits physically into an RJ45 jack, landing on
+RJ45 pins 2–7, and the ballast port sits on the same board as the two bus
+ports. The ballast cannot tolerate 24 V, so the design must make a
+mis-plugged ballast cable safe for the ballast:
 
-| RJ12 pin | Proposed signal  | Lands on RJ45 pin if mis-plugged | Effect                          |
-|---------:|------------------|----------------------------------|---------------------------------|
-| 1        | 5 V              | 2 (NC)                           | None                            |
-| 2        | GND              | 3 (PMC, NC)                      | None                            |
-| 3        | SDA              | 4 (D1)                           | Bus data meets I2C line         |
-| 4        | SCL              | 5 (D0)                           | Bus data meets I2C line         |
-| 5        | `BALLAST_READY`  | 6 (NC)                           | None                            |
-| 6        | `CTRL_CONNECTED` | 7 (VP, 12–24 V)                  | Bus power on a ballast input    |
+1. Bus power is moved to RJ45 pin 1 (section 3.1), which an RJ12 plug cannot
+   reach. RJ45 pins 2, 3, 6 and 7 are unconnected.
+2. The only live RJ45 contacts an RJ12 plug can touch are D1/D0 (pins 4/5),
+   which land on RJ12 pins 3/4. The ballast's **GND and 5 V** go there:
 
-* Putting 5 V and GND on pins that land on unused RJ45 pins means the
-  ballast's supply is never shorted to the bus.
-* No 6-signal pinout avoids the D1/D0 and VP contacts completely. The
-  ballast input on pin 6 should ideally tolerate the bus voltage (series
-  resistor + clamp on the ballast side) **[OPEN — needs Fulham]**.
-* Further mitigation: different jack colours or labels for "BALLAST" and
-  "MODBUS", and placing the RJ12 on the opposite board edge from the RJ45s.
+| RJ12 pin | Proposed signal  | Lands on RJ45 pin if mis-plugged | Effect                              |
+|---------:|------------------|----------------------------------|-------------------------------------|
+| 1        | SDA              | 2 (NC)                           | None                                |
+| 2        | SCL              | 3 (NC)                           | None                                |
+| 3        | GND              | 4 (D1)                           | Ballast supply across the data pair |
+| 4        | 5 V              | 5 (D0)                           | Ballast supply across the data pair |
+| 5        | `BALLAST_READY`  | 6 (NC)                           | None                                |
+| 6        | `CTRL_CONNECTED` | 7 (NC)                           | None                                |
+
+What happens if mis-plugged: the ballast's own 5 V supply sits across D1–D0.
+No ballast signal pin is touched, and nothing above the ballast's own 5 V
+can appear on its pins (the RS-485 drivers can't drive beyond their own
+supply, and the ballast is otherwise floating relative to the bus). The bus
+stops working while it's plugged in, which makes the mistake obvious.
+The one load on the ballast is the termination: up to two 120 Ω terminators
+draw ~80 mA from its 5 V. **[OPEN]** Is the ballast 5 V output
+current-limited / short-circuit protected?
+
+Further points:
+
+* Different jack colours or labels for "BALLAST" and "MODBUS", and the RJ12
+  on the opposite board edge from the RJ45s. An RJ12 plug can also bend the
+  outer contacts of an RJ45 jack, so labelling still matters.
 * **Cable:** flat RJ12 telephone cables are often *reversed* (pin 1 ↔ 6).
-  A reversed cable on this pinout would swap 5 V with `CTRL_CONNECTED` and
-  GND with `BALLAST_READY`. Recommend **supplying a short straight-through
-  cable with the gateway** (it must be short for I2C anyway) rather than
-  relying on field-bought cables **[OPEN]**.
+  With this pinout a reversed cable swaps 5 V and GND at the gateway end.
+  Recommend **supplying a short straight-through cable with the gateway**
+  (it must be short for I2C anyway). The gateway also has reverse-polarity
+  protection on its ballast 5 V input (section 5.5) **[OPEN: supplied
+  cable?]**.
 * On the gateway side, 100 Ω series resistors on SDA, SCL, CTRL and READY
   plus the ESD array limit current if a wrong cable is used.
 
@@ -220,12 +249,16 @@ into a bus jack. The pinout should limit the damage from that:
 
 * ESD array (e.g. TPD4E05U06, 4 lines) on SDA, SCL, CTRL and READY, plus a
   TVS/zener (5.6 V) on the 5 V pin, all at the RJ12.
+* Reverse-polarity protection on the ballast 5 V input (P-MOSFET or
+  low-drop Schottky; the isolators and LTC4311 run fine from ~4.5 V), for a
+  reversed RJ12 cable.
 * 100 Ω series resistors on the four signal lines (section 5.2).
 
 ## 6. Power
 
 ### 6.1 Bus power input (VP)
 
+* VP enters on RJ45 pin 1 (section 3.1).
 * Reverse-polarity protection (P-MOSFET or Schottky), PTC fuse (~500 mA
   hold), TVS **SMBJ33A** on VP–COM, input bulk capacitor.
 * Wide-input buck to 3.3 V, ≥ 500 mA (e.g. TI **LMR36506**, 60 V / 0.6 A, or
@@ -252,7 +285,7 @@ into a bus jack. The pinout should limit the damage from that:
 
 ### 6.4 Chain power budget
 
-Pins 7 and 8 are single 24 AWG conductors (≈ 0.084 Ω/m each, 0.17 Ω/m loop).
+Pins 1 and 8 are single 24 AWG conductors (≈ 0.084 Ω/m each, 0.17 Ω/m loop).
 At ~70 mA × 3.3 V ÷ 85 % ≈ 0.27 W per node:
 
 | Supply | Per node | 32 nodes | Drop over 100 m, all load at far end   |
@@ -384,22 +417,24 @@ rated −40 to +125 °C. Items to check in particular:
 
 ## 13. Open questions (hardware)
 
-Answered: RJ12 6P6C ballast connector; ballast 5 V power and 5 V logic;
+Answered: ballast cannot tolerate 24 V (bus power moved to RJ45 pin 1);
+RJ12 6P6C ballast connector; ballast 5 V power and 5 V logic;
 I2C 40 kHz with accelerator; USB not isolated; binary DIP switches;
 −40 to +85 °C.
 
 Still open:
 
 1. RJ12 pinout (proposal in section 5.2), agreed with Fulham.
-2. Can the ballast input on the pin that lands on RJ45 VP tolerate 24 V if
-   mis-plugged (section 5.2)?
+2. Is the ballast 5 V output current-limited / short-circuit protected
+   (sets the outcome of a mis-plugged ballast cable, section 5.2)?
 3. Supply a straight-through ballast cable with the gateway, or allow
    field-bought cables?
 4. Current available from the ballast 5 V pin (need ~5–10 mA).
 5. Active level and drive type of `CTRL_CONNECTED` and `BALLAST_READY`.
 6. Does the ballast have its own I2C pull-ups, and what value?
 7. Ballast-side voltage class (SELV?) for isolation creepage/clearance.
-8. Bus power: is a 24 V PSU at the master acceptable?
+8. Bus power: is a 24 V PSU at the master acceptable, and is the
+   non-standard VP-on-pin-1 pinout acceptable (section 3.1)?
 9. Enclosure (to be determined): sets board outline and access to switches,
    USB-C and connectors.
 
