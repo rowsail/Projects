@@ -1,6 +1,6 @@
 # Fulham Ballast I2C → Modbus RTU Gateway — Hardware Design
 
-Status: **Draft v0.9 — hardware only.** Software and security are out of
+Status: **Draft v1.0 — hardware only.** Software and security are out of
 scope for now; earlier notes on them are parked in `SOFTWARE_NOTES.md`.
 Items marked **[OPEN]** need information from the Fulham ballast
 documentation or a product decision before schematic capture.
@@ -75,8 +75,8 @@ the data and common pins but **moves VP to pin 1**:
 **Why pin 1:** the ballast cable is RJ12, and an RJ12 (6-position) plug fits
 into an RJ45 jack, where it contacts only RJ45 pins 2–7. The ballast cannot
 tolerate 24 V. With VP on pin 1 and COM on pin 8, a ballast cable plugged
-into a bus jack by mistake can never reach bus power (see section 5.2 for
-the rest of that case).
+into a bus jack by mistake can never reach bus power, whatever the RJ12
+pinout.
 
 Consequences:
 
@@ -170,49 +170,9 @@ rated only −20 or −25 °C; check).
 The gateway itself stays powered from the bus (section 6). The ballast's 5 V
 only feeds the ballast side of the isolation barrier, roughly 5–10 mA.
 
-### 5.2 RJ12 pinout — proposal (**pinout to be determined**)
+### 5.2 RJ12 pinout
 
-**Mis-plug risk:** an RJ12 plug fits physically into an RJ45 jack, landing on
-RJ45 pins 2–7, and the ballast port sits on the same board as the two bus
-ports. The ballast cannot tolerate 24 V, so the design must make a
-mis-plugged ballast cable safe for the ballast:
-
-1. Bus power is moved to RJ45 pin 1 (section 3.1), which an RJ12 plug cannot
-   reach. RJ45 pins 2, 3, 6 and 7 are unconnected.
-2. The only live RJ45 contacts an RJ12 plug can touch are D1/D0 (pins 4/5),
-   which land on RJ12 pins 3/4. The ballast's **GND and 5 V** go there:
-
-| RJ12 pin | Proposed signal  | Lands on RJ45 pin if mis-plugged | Effect                              |
-|---------:|------------------|----------------------------------|-------------------------------------|
-| 1        | SDA              | 2 (NC)                           | None                                |
-| 2        | SCL              | 3 (NC)                           | None                                |
-| 3        | GND              | 4 (D1)                           | Ballast supply across the data pair |
-| 4        | 5 V              | 5 (D0)                           | Ballast supply across the data pair |
-| 5        | `BALLAST_READY`  | 6 (NC)                           | None                                |
-| 6        | `CTRL_CONNECTED` | 7 (NC)                           | None                                |
-
-What happens if mis-plugged: the ballast's own 5 V supply sits across D1–D0.
-No ballast signal pin is touched, and nothing above the ballast's own 5 V
-can appear on its pins (the RS-485 drivers can't drive beyond their own
-supply, and the ballast is otherwise floating relative to the bus). The bus
-stops working while it's plugged in, which makes the mistake obvious.
-The one load on the ballast is the termination: up to two 120 Ω terminators
-draw ~80 mA from its 5 V. **[OPEN]** Is the ballast 5 V output
-current-limited / short-circuit protected?
-
-Further points:
-
-* Different jack colours or labels for "BALLAST" and "MODBUS", and the RJ12
-  on the opposite board edge from the RJ45s. An RJ12 plug can also bend the
-  outer contacts of an RJ45 jack, so labelling still matters.
-* **Cable:** flat RJ12 telephone cables are often *reversed* (pin 1 ↔ 6).
-  With this pinout a reversed cable swaps 5 V and GND at the gateway end.
-  Recommend **supplying a short straight-through cable with the gateway**
-  (it must be short for I2C anyway). The gateway also has reverse-polarity
-  protection on its ballast 5 V input (section 5.5) **[OPEN: supplied
-  cable?]**.
-* On the gateway side, 100 Ω series resistors on SDA, SCL, CTRL and READY
-  plus the ESD array limit current if a wrong cable is used.
+Defined by Fulham. The gateway's RJ12 jack is wired to match.
 
 ### 5.3 Isolation and level translation
 
@@ -250,9 +210,8 @@ Further points:
 * ESD array (e.g. TPD4E05U06, 4 lines) on SDA, SCL, CTRL and READY, plus a
   TVS/zener (5.6 V) on the 5 V pin, all at the RJ12.
 * Reverse-polarity protection on the ballast 5 V input (P-MOSFET or
-  low-drop Schottky; the isolators and LTC4311 run fine from ~4.5 V), for a
-  reversed RJ12 cable.
-* 100 Ω series resistors on the four signal lines (section 5.2).
+  low-drop Schottky; the isolators and LTC4311 run fine from ~4.5 V).
+* 100 Ω series resistors on the four signal lines.
 
 ## 6. Power
 
@@ -385,8 +344,7 @@ rated −40 to +125 °C. Items to check in particular:
   voltage class **[OPEN]** (if the ballast low-voltage side is SELV, the
   isolators' basic rating is ample).
 * Protection parts (TVS, ESD) at the connectors, with short, wide returns.
-* RJ45 jacks on one edge; RJ12 ballast jack on the opposite edge (reduces
-  mis-plugging, section 5.2); USB-C and DIP switches where reachable after
+* RJ45 jacks on one edge; RJ12 ballast jack on the opposite edge; USB-C and DIP switches where reachable after
   installation. Final placement depends on the enclosure (to be determined).
 * Ballast-side circuitry (LTC4311, ESD, RJ12, isolator side 2) on its own
   ground area beyond the isolation gap.
@@ -424,24 +382,20 @@ I2C 40 kHz with accelerator; USB not isolated; binary DIP switches;
 
 Still open:
 
-1. RJ12 pinout (proposal in section 5.2), agreed with Fulham.
-2. Is the ballast 5 V output current-limited / short-circuit protected
-   (sets the outcome of a mis-plugged ballast cable, section 5.2)?
-3. Supply a straight-through ballast cable with the gateway, or allow
-   field-bought cables?
-4. Current available from the ballast 5 V pin (need ~5–10 mA).
-5. Active level and drive type of `CTRL_CONNECTED` and `BALLAST_READY`.
-6. Does the ballast have its own I2C pull-ups, and what value?
-7. Ballast-side voltage class (SELV?) for isolation creepage/clearance.
-8. Bus power: is a 24 V PSU at the master acceptable, and is the
+1. RJ12 pinout (from Fulham; needed for the schematic).
+2. Current available from the ballast 5 V pin (need ~5–10 mA).
+3. Active level and drive type of `CTRL_CONNECTED` and `BALLAST_READY`.
+4. Does the ballast have its own I2C pull-ups, and what value?
+5. Ballast-side voltage class (SELV?) for isolation creepage/clearance.
+6. Bus power: is a 24 V PSU at the master acceptable, and is the
    non-standard VP-on-pin-1 pinout acceptable (section 3.1)?
-9. Enclosure (to be determined): sets board outline and access to switches,
+7. Enclosure (to be determined): sets board outline and access to switches,
    USB-C and connectors.
 
 ## 14. Next steps
 
-1. Agree the RJ12 pinout and get the remaining ballast details from Fulham
-   (questions 1–7).
+1. Get the RJ12 pinout and remaining ballast details from Fulham
+   (questions 1–5).
 2. Schematic capture (KiCad).
 3. BOM costing and availability check.
 4. PCB layout.
