@@ -1,6 +1,6 @@
 # Fulham Ballast I2C → Modbus RTU Gateway — Hardware Design
 
-Status: **Draft v1.0 — hardware only.** Software and security are out of
+Status: **Draft v1.1 — hardware only.** Software and security are out of
 scope for now; earlier notes on them are parked in `SOFTWARE_NOTES.md`.
 Items marked **[OPEN]** need information from the Fulham ballast
 documentation or a product decision before schematic capture.
@@ -12,13 +12,14 @@ two discrete signals, and connects to an RS-485 Modbus RTU bus.
 
 | Interface        | Hardware                                                          |
 |------------------|-------------------------------------------------------------------|
-| Bus              | RS-485, 2 × RJ45 (daisy chain), Modbus standard pinout             |
+| Bus              | RS-485, 2 × RJ45 (daisy chain), Modbus data pinout                 |
 | Bus power        | 12–24 V on RJ45 **pin 1**, common on pin 8 (moved from pin 7, section 3.1) |
 | Ballast          | RJ12 (6P6C): 5 V, GND, I2C (40 kHz, 5 V logic), `CTRL_CONNECTED` (out), `BALLAST_READY` (in); isolated, I2C accelerator on ballast side |
 | Configuration    | Binary DIP switches: 8-pos (address), 4-pos (baud/framing), 2-pos (termination/bias) |
 | Service          | USB-C (device, not isolated), for firmware loading and a serial console |
 | Processor        | ESP32-S3-WROOM-1U-N8, radio unused, U.FL unconnected              |
 | RF               | None                                                              |
+| Isolation        | **Reinforced**, ballast side up to 377 Vac working (section 5.6) |
 | Temperature      | −40 to +85 °C operating, all parts                                |
 | Enclosure        | To be determined                                                  |
 
@@ -45,7 +46,7 @@ two discrete signals, and connects to an RS-485 Modbus RTU bus.
    +--+-----------+------------+-----------------------+
       | I2C       | CTRL_CONN, |  8-pos + 4-pos DIP, LEDs
       | (3.3 V)   | READY      |
-   ===+===========+===  isolation barrier (ISO1640 + ISO7721)
+   ===+===========+===  REINFORCED barrier, 377 Vac (ISO1640/ISO7721 DW)
       | I2C       |      side 2 powered from ballast 5 V
       | (5 V)     |
    [LTC4311 I2C accelerator, ballast side]
@@ -178,13 +179,15 @@ Defined by Fulham. The gateway's RJ12 jack is wired to match.
 
 * The ESP32-S3 is **not 5 V tolerant** (abs. max 3.6 V); the ballast is 5 V
   logic.
-* **ISO1640** (I2C) and **ISO7721** (dual channel, one each direction):
-  side 1 at 3.3 V from the gateway, side 2 at 5 V from the ballast. Each
-  gives galvanic isolation and 3.3 V ↔ 5 V translation in one part.
-* The isolation keeps ballast grounds off the RS-485 bus, which is shared by
-  every gateway on the chain.
+* **ISO1640** (I2C) and **ISO7721** (dual channel, one each direction), both
+  in the **wide-body SOIC-16 (DW) reinforced-isolation** package (5 kVrms;
+  the 8-pin versions are basic isolation only and are not suitable here).
+  Side 1 at 3.3 V from the gateway, side 2 at 5 V from the ballast. Each
+  gives reinforced isolation and 3.3 V ↔ 5 V translation in one part.
+* The barrier separates the ballast side (up to 377 Vac, section 5.6) from
+  the SELV side: RS-485 bus, bus power, USB-C, DIP switches and LEDs.
 * `CTRL_CONNECTED` must be inactive while the ESP32-S3 is in reset or
-  unpowered. ISO7721 (default output high) or ISO7721F (default output low)
+  unpowered. ISO7721DW (default output high) or ISO7721FDW (default output low)
   is chosen once the ballast's active level is known **[OPEN]**.
 * If the ballast's `BALLAST_READY` output is open-drain, add a pull-up to
   5 V on side 2 **[OPEN]**.
@@ -212,6 +215,43 @@ Defined by Fulham. The gateway's RJ12 jack is wired to match.
 * Reverse-polarity protection on the ballast 5 V input (P-MOSFET or
   low-drop Schottky; the isolators and LTC4311 run fine from ~4.5 V).
 * 100 Ω series resistors on the four signal lines.
+
+### 5.6 Ballast side at 377 Vac — safety isolation
+
+The ballast-side interface operates at up to **377 Vac** working voltage
+(about 533 V peak), so it is treated as hazardous, not SELV. Everything on
+the ballast side of the barrier (RJ12 jack, LTC4311, ESD parts, series
+resistors, 5 V protection, isolator side 2) is a hazardous live part.
+
+* **Reinforced isolation** between the ballast side and everything else.
+  The ISO1640/ISO7721 DW parts are rated for this working voltage (VIOWM
+  ≈ 1 kVrms); the PCB must match them (section 11).
+* No isolated DC-DC converter is needed: side 2 is powered from the
+  ballast's own 5 V.
+* **Nothing crosses the barrier except the two isolators.** No ground link,
+  no shield/chassis connection, no bleed resistor or capacitor from the
+  ballast side to earth or to the bus side. If an EMC capacitor across the
+  barrier is ever needed it must be a Y1-class part.
+* **Creepage / clearance targets** (to be confirmed against the governing
+  standard and overvoltage category — e.g. UL 8750 / UL 1598 / IEC 61347 /
+  IEC 62368-1): plan for **≥ 8 mm creepage and ≥ 5.5 mm clearance** across
+  the barrier on every layer, pollution degree 2. The DW packages give 8 mm
+  between their pin rows; ISO7721DWV (extended creepage) is an option if
+  more is needed.
+* **Production hipot** across the barrier on every unit; level per the
+  standard (typically 3–4 kVac for reinforced at this voltage).
+* **Touch safety:** with the interface at 377 Vac, the RJ12 contacts and the
+  ballast cable are live. The RJ12 jack must not be reachable by a finger or
+  tool when the enclosure is closed, and the cable insulation must be rated
+  for the voltage (ordinary flat telephone cable is not) **[OPEN: confirm with
+  Fulham how their RJ12 interface and cable are rated]**.
+* **Mis-plug hazard:** an RJ12 plug fits an RJ45 jack and would connect the
+  377 Vac-referenced ballast interface to the SELV bus, and through it to
+  every gateway and any laptop on USB. Moving bus power to pin 1 does not
+  help with this. The enclosure should make it impossible: e.g. the RJ12
+  connection inside the enclosure with the ballast cable entering through
+  a strain-relief/gland, so the only free RJ12 plug is at the ballast end
+  **[OPEN: enclosure]**.
 
 ## 6. Power
 
@@ -339,17 +379,20 @@ rated −40 to +125 °C. Items to check in particular:
 
 * **4-layer** board recommended: solid ground plane under the module, the
   USB differential pair, and the RS-485/power input.
-* **Isolation barrier**: no copper on any layer between side 1 and side 2
-  under the ISO1640/ISO7721. Creepage/clearance to suit the ballast-side
-  voltage class **[OPEN]** (if the ballast low-voltage side is SELV, the
-  isolators' basic rating is ample).
+* **Reinforced isolation barrier (377 Vac, section 5.6)**: a keep-out zone
+  ≥ 8 mm wide on **all layers** (including inner planes) between the SELV
+  side and the ballast side, crossed only by the ISO1640 and ISO7721 DW
+  bodies. Add a routed slot under each isolator to lengthen creepage.
+  Consider conformal coating on the ballast side.
+* The ballast side is a separate island: its own ground pour, its own
+  components, no shared mounting holes or fixings with the SELV side
+  (metal fixings need the same spacing).
 * Protection parts (TVS, ESD) at the connectors, with short, wide returns.
 * RJ45 jacks on one edge; RJ12 ballast jack on the opposite edge; USB-C and DIP switches where reachable after
   installation. Final placement depends on the enclosure (to be determined).
-* Ballast-side circuitry (LTC4311, ESD, RJ12, isolator side 2) on its own
-  ground area beyond the isolation gap.
-* RJ45 and USB-C shells joined to a chassis pour, bled to ground through
-  1 nF/2 kV ‖ 1 MΩ.
+* RJ45 and USB-C shells joined to a chassis pour on the SELV side, bled to
+  ground through 1 nF/2 kV ‖ 1 MΩ. Nothing from the ballast side connects to
+  this pour.
 
 ## 12. Preliminary key-parts list
 
@@ -359,9 +402,9 @@ rated −40 to +125 °C. Items to check in particular:
 | RS-485 transceiver   | TI THVD2450                                       | 1   |
 | Bus TVS              | SM712                                             | 1   |
 | RJ45 jacks           | Shielded, with LEDs, no magnetics (2×1 or 2 single) | 1–2 |
-| I2C isolator         | TI ISO1640                                        | 1   |
+| I2C isolator         | TI ISO1640, DW (SOIC-16W) reinforced              | 1   |
 | I2C accelerator      | ADI LTC4311 (ballast side)                        | 1   |
-| Digital isolator     | TI ISO7721 (1 forward / 1 reverse)                | 1   |
+| Digital isolator     | TI ISO7721DW or ISO7721FDW, reinforced (1 fwd / 1 rev) | 1   |
 | Buck regulator       | TI LMR36506 (or equivalent)                       | 1   |
 | USB LDO              | TI TLV75733P                                      | 1   |
 | Ideal diodes         | TI LM66100                                        | 2   |
@@ -375,7 +418,8 @@ rated −40 to +125 °C. Items to check in particular:
 
 ## 13. Open questions (hardware)
 
-Answered: ballast cannot tolerate 24 V (bus power moved to RJ45 pin 1);
+Answered: ballast side 377 Vac (reinforced isolation, section 5.6);
+ballast cannot tolerate 24 V (bus power moved to RJ45 pin 1);
 RJ12 6P6C ballast connector; ballast 5 V power and 5 V logic;
 I2C 40 kHz with accelerator; USB not isolated; binary DIP switches;
 −40 to +85 °C.
@@ -386,16 +430,19 @@ Still open:
 2. Current available from the ballast 5 V pin (need ~5–10 mA).
 3. Active level and drive type of `CTRL_CONNECTED` and `BALLAST_READY`.
 4. Does the ballast have its own I2C pull-ups, and what value?
-5. Ballast-side voltage class (SELV?) for isolation creepage/clearance.
-6. Bus power: is a 24 V PSU at the master acceptable, and is the
+5. Safety standard and overvoltage category the product is certified to
+   (sets final creepage, clearance and hipot values, section 5.6).
+6. How Fulham rates the RJ12 interface and cable for 377 Vac (touch safety
+   and cable insulation, section 5.6).
+7. Bus power: is a 24 V PSU at the master acceptable, and is the
    non-standard VP-on-pin-1 pinout acceptable (section 3.1)?
-7. Enclosure (to be determined): sets board outline and access to switches,
+8. Enclosure (to be determined): sets board outline and access to switches,
    USB-C and connectors.
 
 ## 14. Next steps
 
 1. Get the RJ12 pinout and remaining ballast details from Fulham
-   (questions 1–5).
+   (questions 1–6).
 2. Schematic capture (KiCad).
 3. BOM costing and availability check.
 4. PCB layout.
