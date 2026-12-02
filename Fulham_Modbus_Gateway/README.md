@@ -1,6 +1,6 @@
 # Fulham Ballast I2C → Modbus RTU Gateway — Hardware Design
 
-Status: **Draft v0.7 — hardware only.** Software and security are out of
+Status: **Draft v0.8 — hardware only.** Software and security are out of
 scope for now; earlier notes on them are parked in `SOFTWARE_NOTES.md`.
 Items marked **[OPEN]** need information from the Fulham ballast
 documentation or a product decision before schematic capture.
@@ -14,11 +14,13 @@ two discrete signals, and connects to an RS-485 Modbus RTU bus.
 |------------------|-------------------------------------------------------------------|
 | Bus              | RS-485, 2 × RJ45 (daisy chain), Modbus standard pinout             |
 | Bus power        | 12–24 V on RJ45 pin 7, common on pin 8                            |
-| Ballast          | I2C + `CTRL_CONNECTED` (out) + `BALLAST_READY` (in), isolated     |
-| Configuration    | 8-pos DIP (address), 4-pos DIP (baud/framing), 2-pos DIP (termination/bias) |
-| Service          | USB-C (device), for firmware loading and a serial console          |
+| Ballast          | RJ12 (6P6C): 5 V, GND, I2C (40 kHz, 5 V logic), `CTRL_CONNECTED` (out), `BALLAST_READY` (in); isolated, I2C accelerator on ballast side |
+| Configuration    | Binary DIP switches: 8-pos (address), 4-pos (baud/framing), 2-pos (termination/bias) |
+| Service          | USB-C (device, not isolated), for firmware loading and a serial console |
 | Processor        | ESP32-S3-WROOM-1U-N8, radio unused, U.FL unconnected              |
 | RF               | None                                                              |
+| Temperature      | −40 to +85 °C operating, all parts                                |
+| Enclosure        | To be determined                                                  |
 
 ## 2. Block diagram
 
@@ -44,9 +46,12 @@ two discrete signals, and connects to an RS-485 Modbus RTU bus.
       | I2C       | CTRL_CONN, |  8-pos + 4-pos DIP, LEDs
       | (3.3 V)   | READY      |
    ===+===========+===  isolation barrier (ISO1640 + ISO7721)
-      | I2C       |      levels set by ballast VREF (3.3 V or 5 V)
+      | I2C       |      side 2 powered from ballast 5 V
+      | (5 V)     |
+   [LTC4311 I2C accelerator, ballast side]
+      |           |
    +--+-----------+----------------+
-   |       Ballast connector       |  VREF, GND, SDA, SCL, CTRL_CONN, READY
+   |  RJ12 6P6C ballast connector  |  5V, GND, SDA, SCL, CTRL_CONN, READY
    +-------------------------------+
 ```
 
@@ -127,47 +132,95 @@ are signal level, so any standard DIP switch is fine.
 | ON    | OFF   | 38400  |   | ON    | OFF   | 8N2     |
 | ON    | ON    | 115200 |   | ON    | ON    | 8N1     |
 
-**[OPEN]** Alternative for SW1: two decimal rotary switches (address 1–99),
-easier for installers than binary. Uses the same 8 GPIOs (2 × BCD).
+Binary DIP switches confirmed for all three. Print a binary/decimal address
+table on the label. Use parts rated −40 to +85 °C (many DIP switches are
+rated only −20 or −25 °C; check).
 
 ## 5. Ballast interface
 
-### 5.1 Signals
+### 5.1 Connector and signals
 
-| Signal           | Direction         | Hardware path                                      |
-|------------------|-------------------|----------------------------------------------------|
-| SDA, SCL         | Bidirectional     | ISO1640 isolated I2C                               |
-| `CTRL_CONNECTED` | Gateway → ballast | ISO7721 channel 1                                  |
-| `BALLAST_READY`  | Ballast → gateway | ISO7721 channel 2                                  |
-| VREF             | Ballast → gateway | Powers isolator side 2 (3–5.5 V)                   |
-| GND              | —                 | Ballast-side ground (isolated from bus/USB ground) |
+6-position, 6-contact RJ12 (6P6C) jack on the gateway. The ballast provides
+**5 V power** and uses **5 V logic**. I2C runs at **40 kHz**.
 
-### 5.2 Isolation and level translation
+| Signal           | Direction         | Hardware path                                          |
+|------------------|-------------------|--------------------------------------------------------|
+| 5 V              | Ballast → gateway | Powers isolator side 2 and the I2C accelerator only    |
+| GND              | —                 | Ballast-side ground, isolated from bus/USB ground      |
+| SDA, SCL         | Bidirectional     | LTC4311 accelerator → ISO1640 isolated I2C             |
+| `CTRL_CONNECTED` | Gateway → ballast | ISO7721 channel 1, 5 V push-pull                       |
+| `BALLAST_READY`  | Ballast → gateway | ISO7721 channel 2                                      |
 
-* The ESP32-S3 is **not 5 V tolerant** (abs. max 3.6 V). The ballast side
-  may be 5 V logic.
+The gateway itself stays powered from the bus (section 6). The ballast's 5 V
+only feeds the ballast side of the isolation barrier, roughly 5–10 mA.
+
+### 5.2 RJ12 pinout — proposal (**pinout to be determined**)
+
+**Mis-plug risk:** an RJ12 (6-position) plug fits physically into an RJ45
+(8-position) jack, landing on RJ45 pins 2–7. With the ballast port and the
+two bus ports on the same board, an installer can plug the ballast cable
+into a bus jack. The pinout should limit the damage from that:
+
+| RJ12 pin | Proposed signal  | Lands on RJ45 pin if mis-plugged | Effect                          |
+|---------:|------------------|----------------------------------|---------------------------------|
+| 1        | 5 V              | 2 (NC)                           | None                            |
+| 2        | GND              | 3 (PMC, NC)                      | None                            |
+| 3        | SDA              | 4 (D1)                           | Bus data meets I2C line         |
+| 4        | SCL              | 5 (D0)                           | Bus data meets I2C line         |
+| 5        | `BALLAST_READY`  | 6 (NC)                           | None                            |
+| 6        | `CTRL_CONNECTED` | 7 (VP, 12–24 V)                  | Bus power on a ballast input    |
+
+* Putting 5 V and GND on pins that land on unused RJ45 pins means the
+  ballast's supply is never shorted to the bus.
+* No 6-signal pinout avoids the D1/D0 and VP contacts completely. The
+  ballast input on pin 6 should ideally tolerate the bus voltage (series
+  resistor + clamp on the ballast side) **[OPEN — needs Fulham]**.
+* Further mitigation: different jack colours or labels for "BALLAST" and
+  "MODBUS", and placing the RJ12 on the opposite board edge from the RJ45s.
+* **Cable:** flat RJ12 telephone cables are often *reversed* (pin 1 ↔ 6).
+  A reversed cable on this pinout would swap 5 V with `CTRL_CONNECTED` and
+  GND with `BALLAST_READY`. Recommend **supplying a short straight-through
+  cable with the gateway** (it must be short for I2C anyway) rather than
+  relying on field-bought cables **[OPEN]**.
+* On the gateway side, 100 Ω series resistors on SDA, SCL, CTRL and READY
+  plus the ESD array limit current if a wrong cable is used.
+
+### 5.3 Isolation and level translation
+
+* The ESP32-S3 is **not 5 V tolerant** (abs. max 3.6 V); the ballast is 5 V
+  logic.
 * **ISO1640** (I2C) and **ISO7721** (dual channel, one each direction):
-  side 1 at 3.3 V from the gateway, side 2 from ballast **VREF**. Each gives
-  galvanic isolation and level translation in one part.
-* The isolation keeps ballast/mains-referenced grounds off the RS-485 bus,
-  which is shared by every gateway on the chain.
-* I2C pull-ups on both sides: side 1 to 3.3 V, side 2 to VREF (values per the
-  ISO1640 datasheet and cable capacitance; start at 2.2 kΩ).
-* `CTRL_CONNECTED` leaves the ISO7721 as a push-pull output at VREF levels.
-  If the ballast input needs open-drain, add a small N-MOSFET **[OPEN]**.
-* `CTRL_CONNECTED` must be inactive while the ESP32-S3 is in reset: the
-  ISO7721 default-output option and/or a pull resistor on the GPIO set this
-  once the ballast's active level is known **[OPEN]**.
-* **[OPEN]** If the ballast connector has no VREF, add a 1 W isolated DC-DC
-  (3.3 V → 5 V or 3.3 V) to power side 2.
+  side 1 at 3.3 V from the gateway, side 2 at 5 V from the ballast. Each
+  gives galvanic isolation and 3.3 V ↔ 5 V translation in one part.
+* The isolation keeps ballast grounds off the RS-485 bus, which is shared by
+  every gateway on the chain.
+* `CTRL_CONNECTED` must be inactive while the ESP32-S3 is in reset or
+  unpowered. ISO7721 (default output high) or ISO7721F (default output low)
+  is chosen once the ballast's active level is known **[OPEN]**.
+* If the ballast's `BALLAST_READY` output is open-drain, add a pull-up to
+  5 V on side 2 **[OPEN]**.
 
-### 5.3 Protection and cabling
+### 5.4 I2C at 40 kHz with accelerator
 
-* ESD array (e.g. TPD4E05U06) on SDA, SCL and the two discrete lines, ballast
-  side, at the connector.
-* Optional series resistors (33–100 Ω) on each line for ringing/ESD.
-* Keep the gateway-to-ballast cable short (< ~0.5 m): I2C is not a field bus.
-* **[OPEN]** Connector type and pinout to match the Fulham side.
+* ESP32-S3 I2C clock set to 40 kHz (supported by the I2C peripheral).
+* **LTC4311** I2C rise-time accelerator on the ballast side (side 2 of the
+  ISO1640), powered from the ballast 5 V, placed close to the RJ12. It drives
+  rising edges with a boost current once a line passes its threshold, which
+  gives clean edges on the cable without strong pull-ups.
+* Side 2 pull-ups: ~10 kΩ to 5 V (the accelerator does the fast part of the
+  rise). Side 1 pull-ups: 2.2–4.7 kΩ to 3.3 V on the short on-board trace.
+* The ISO1640 side 2 is a standard I2C pin (the static-offset output is on
+  side 1, facing the ESP32), so it can share a bus with the LTC4311.
+  Confirm on the bench, including with the ballast's own pull-ups
+  **[OPEN: does the ballast have pull-ups, and what value?]**.
+* Keep the cable short; with the accelerator, ~1 m is a reasonable upper
+  limit to plan for.
+
+### 5.5 Protection
+
+* ESD array (e.g. TPD4E05U06, 4 lines) on SDA, SCL, CTRL and READY, plus a
+  TVS/zener (5.6 V) on the 5 V pin, all at the RJ12.
+* 100 Ω series resistors on the four signal lines (section 5.2).
 
 ## 6. Power
 
@@ -211,11 +264,10 @@ At ~70 mA × 3.3 V ÷ 85 % ≈ 0.27 W per node:
 
 ### 6.5 USB ground
 
-USB ground = logic ground = bus COM, so a connected laptop is tied to the bus
-common while plugged in. There is no mains hazard (the ballast side is
-isolated). **[OPEN]** Accept this (service guide: laptop on battery), or add
-a full-speed USB isolator (ADuM3160/ADuM4160) plus isolated supply,
-≈ US$5–8 per board.
+USB is **not isolated**: USB ground = logic ground = bus COM, so a connected
+laptop is tied to the bus common while plugged in. There is no mains hazard
+because the ballast side is isolated. The service guide should recommend
+running the laptop on battery when connecting to an installed unit.
 
 ## 7. Processor module — ESP32-S3-WROOM-1U-N8
 
@@ -230,8 +282,9 @@ a full-speed USB isolator (ADuM3160/ADuM4160) plus isolated supply,
 * GPIO0 (BOOT): 10 kΩ pull-up and a test pad; no external button.
 * Decoupling per Espressif hardware design guidelines (10 µF + 0.1 µF at
   the 3V3 pin).
-* **[OPEN]** Temperature: check the module's ambient rating against the
-  in-fixture temperature.
+* Temperature: the -N8 is rated −40 to +85 °C ambient, matching the
+  requirement (confirm against the current Espressif datasheet when
+  ordering).
 * Regulatory: with no radio function the product should be tested as an
   unintentional radiator (e.g. FCC Part 15B, CE EMC). Confirm with the lab.
 
@@ -276,7 +329,21 @@ a full-speed USB isolator (ADuM3160/ADuM4160) plus isolated supply,
 
 ESP32-S3 GPIOs drive these directly at 2–5 mA through series resistors.
 
-## 10. PCB and mechanical
+## 10. Operating temperature (−40 to +85 °C)
+
+Every part must be rated for at least −40 to +85 °C. Most ICs chosen are
+rated −40 to +125 °C. Items to check in particular:
+
+| Item                   | Note                                                              |
+|------------------------|-------------------------------------------------------------------|
+| ESP32-S3-WROOM-1U-N8   | −40 to +85 °C (at the limit; the module self-heats a little)      |
+| DIP switches           | Many are −20/−25 °C minimum; choose −40 °C rated                  |
+| USB-C, RJ45, RJ12 jacks | Some are rated only to −25/−30 °C; check, including jack LEDs    |
+| Capacitors             | Ceramic X7R or better; no aluminium electrolytics                 |
+| PTC fuse               | Hold current drops when hot, rises when cold; size for +85 °C     |
+| LEDs                   | Check brightness at temperature extremes                          |
+
+## 11. PCB and mechanical
 
 * **4-layer** board recommended: solid ground plane under the module, the
   USB differential pair, and the RS-485/power input.
@@ -285,12 +352,15 @@ ESP32-S3 GPIOs drive these directly at 2–5 mA through series resistors.
   voltage class **[OPEN]** (if the ballast low-voltage side is SELV, the
   isolators' basic rating is ample).
 * Protection parts (TVS, ESD) at the connectors, with short, wide returns.
-* RJ45 jacks on one edge; USB-C and DIP switches where reachable after
-  installation; ballast connector on the edge opposite the bus.
+* RJ45 jacks on one edge; RJ12 ballast jack on the opposite edge (reduces
+  mis-plugging, section 5.2); USB-C and DIP switches where reachable after
+  installation. Final placement depends on the enclosure (to be determined).
+* Ballast-side circuitry (LTC4311, ESD, RJ12, isolator side 2) on its own
+  ground area beyond the isolation gap.
 * RJ45 and USB-C shells joined to a chassis pour, bled to ground through
   1 nF/2 kV ‖ 1 MΩ.
 
-## 11. Preliminary key-parts list
+## 12. Preliminary key-parts list
 
 | Function             | Part (proposed)                                   | Qty |
 |----------------------|---------------------------------------------------|-----|
@@ -299,6 +369,7 @@ ESP32-S3 GPIOs drive these directly at 2–5 mA through series resistors.
 | Bus TVS              | SM712                                             | 1   |
 | RJ45 jacks           | Shielded, with LEDs, no magnetics (2×1 or 2 single) | 1–2 |
 | I2C isolator         | TI ISO1640                                        | 1   |
+| I2C accelerator      | ADI LTC4311 (ballast side)                        | 1   |
 | Digital isolator     | TI ISO7721 (1 forward / 1 reverse)                | 1   |
 | Buck regulator       | TI LMR36506 (or equivalent)                       | 1   |
 | USB LDO              | TI TLV75733P                                      | 1   |
@@ -307,31 +378,38 @@ ESP32-S3 GPIOs drive these directly at 2–5 mA through series resistors.
 | PTC fuse             | ~500 mA hold                                      | 1   |
 | USB-C receptacle     | GCT USB4105 (or equivalent)                       | 1   |
 | USB ESD              | USBLC6-2SC6                                       | 1   |
-| Ballast-side ESD     | TPD4E05U06                                        | 1   |
-| DIP switches         | 8-pos, 4-pos, 2-pos                               | 3   |
-| Ballast connector    | **[OPEN]** match Fulham                           | 1   |
+| Ballast-side ESD     | TPD4E05U06 + 5.6 V TVS on 5 V                     | 1+1 |
+| DIP switches         | 8-pos, 4-pos, 2-pos, −40 °C rated                 | 3   |
+| Ballast connector    | RJ12 6P6C jack, −40 °C rated                      | 1   |
 
-## 12. Open questions (hardware)
+## 13. Open questions (hardware)
 
-1. Ballast connector type and pinout.
-2. Does the ballast provide VREF (3–5.5 V, a few mA) for the isolators?
-3. Ballast logic level (3.3 V or 5 V), and drive type/active level of
-   `CTRL_CONNECTED` and `BALLAST_READY` (push-pull/open-drain, pull-ups).
-4. Ballast I2C maximum clock rate and its bus capacitance (sets pull-ups).
-5. Ballast-side voltage class (SELV?) for isolation creepage/clearance.
-6. Bus power: is a 24 V PSU at the master acceptable?
-7. USB ground: non-isolated, or add a USB isolator?
-8. Enclosure: DIN rail, inside the fixture, or surface mount (board outline,
-   switch and USB-C access)?
-9. In-fixture ambient temperature (module and component grades).
-10. Address switch: binary DIP or decimal rotary?
+Answered: RJ12 6P6C ballast connector; ballast 5 V power and 5 V logic;
+I2C 40 kHz with accelerator; USB not isolated; binary DIP switches;
+−40 to +85 °C.
 
-## 13. Next steps
+Still open:
 
-1. Get the Fulham interface details (questions 1–5).
+1. RJ12 pinout (proposal in section 5.2), agreed with Fulham.
+2. Can the ballast input on the pin that lands on RJ45 VP tolerate 24 V if
+   mis-plugged (section 5.2)?
+3. Supply a straight-through ballast cable with the gateway, or allow
+   field-bought cables?
+4. Current available from the ballast 5 V pin (need ~5–10 mA).
+5. Active level and drive type of `CTRL_CONNECTED` and `BALLAST_READY`.
+6. Does the ballast have its own I2C pull-ups, and what value?
+7. Ballast-side voltage class (SELV?) for isolation creepage/clearance.
+8. Bus power: is a 24 V PSU at the master acceptable?
+9. Enclosure (to be determined): sets board outline and access to switches,
+   USB-C and connectors.
+
+## 14. Next steps
+
+1. Agree the RJ12 pinout and get the remaining ballast details from Fulham
+   (questions 1–7).
 2. Schematic capture (KiCad).
 3. BOM costing and availability check.
 4. PCB layout.
 5. Bench check of the risky parts before layout: ESP32-S3-DevKitC-1U +
-   THVD2450 + ISO1640 against a real ballast, and a power measurement for
-   the chain budget.
+   THVD2450 + ISO1640 + LTC4311 against a real ballast at 40 kHz, and a
+   power measurement for the chain budget.
