@@ -1,6 +1,6 @@
 # Fulham Ballast I2C → Modbus RTU Gateway — Hardware Design
 
-Status: **Draft v1.3 — hardware only.** Software and security are out of
+Status: **Draft v1.4 — hardware only.** Software and security are out of
 scope for now; earlier notes on them are parked in `SOFTWARE_NOTES.md`.
 Items marked **[OPEN]** need information from the Fulham ballast
 documentation or a product decision before schematic capture.
@@ -16,7 +16,7 @@ two discrete signals, and connects to an RS-485 Modbus RTU bus.
 | Bus power        | 12–24 V on RJ45 **pin 1**, common on pin 8 (moved from pin 7, section 3.1) |
 | Ballast          | RJ12 (6P6C): 5 V, GND, I2C (40 kHz, 5 V logic), `CTRL_CONNECTED` (out), `BALLAST_READY` (in); isolated, I2C accelerator on ballast side |
 | Configuration    | Binary DIP switches: 8-pos (address), 4-pos (baud/framing), 2-pos (termination/bias) |
-| Service          | USB-C (device, not isolated), for firmware loading and a serial console |
+| Service          | USB-C (device, not isolated): production programming and occasional configuration only |
 | Processor        | ESP32-S3-WROOM-1U-N8, radio unused, U.FL unconnected              |
 | RF               | None                                                              |
 | Isolation        | Ballast interface isolated, ≥ 1500 Vrms isolators (ballast I2C and 5 V are safe/SELV) |
@@ -351,8 +351,19 @@ onto the 3.3 V rail as now. **[OPEN: ballast 5 V current capability]**
   GPIO19/20, following Espressif's USB layout guidance.
 * **USBLC6-2SC6** (or similar) on D+, D−, VBUS at the connector.
 * Shell to chassis via the same RC as the RJ45 shields.
-* Reachable without removing the gateway, with a dust plug. Exact position
-  depends on the enclosure **[OPEN]**.
+* **Use:** production programming and occasional configuration only; never
+  connected in normal operation. So:
+  * It does not need to be on the outside of the enclosure. Behind a
+    removable cover or inside the enclosure (opened for configuration) is
+    fine, and keeps out dust and casual tampering. Position depends on the
+    enclosure **[OPEN]**.
+  * Mating cycles are not a concern; a standard mid-mount receptacle is
+    enough.
+  * USB VBUS still powers the board on its own (section 6.2), so production
+    programming and bench configuration need no bus or ballast power.
+  * ESD protection stays: occasional handling is when ESD events happen.
+  * The non-isolated ground only matters during a service visit (laptop on
+    battery recommended, section 6.5).
 
 ## 9. Indicators
 
