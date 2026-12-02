@@ -1,53 +1,24 @@
-# Fulham Ballast I2C → Modbus RTU Gateway — Design Proposal
+# Fulham Ballast I2C → Modbus RTU Gateway — Hardware Design
 
-Status: **Draft v0.6** — architecture and interface definition, based on the
-ESP32-S3-WROOM-1U module. **The product has no RF function**: Wi-Fi and
-Bluetooth are never enabled and no antenna is fitted. Items marked **[OPEN]** need
-information from the Fulham ballast documentation or a product decision
-before schematic capture.
+Status: **Draft v0.7 — hardware only.** Software and security are out of
+scope for now; earlier notes on them are parked in `SOFTWARE_NOTES.md`.
+Items marked **[OPEN]** need information from the Fulham ballast
+documentation or a product decision before schematic capture.
 
-Changes from v0.1: MCU changed from STM32G031 to **ESP32-S3-WROOM-1U**
-(U.FL antenna connector). Because the ESP32-S3 is not 5 V tolerant and draws
-much more power, the ballast interface (section 6) and power/isolation
-(section 7) have been reworked.
+## 1. Scope
 
-Changes from v0.2: Wi-Fi removed. Bluetooth LE remains for commissioning
-(section 9). Firmware updates move to the RS-485 bus. Power budget
-(section 7) recalculated without Wi-Fi; the regulator shrinks to 500 mA.
+A small board that sits beside a Fulham ballast, connects to it over I2C plus
+two discrete signals, and connects to an RS-485 Modbus RTU bus.
 
-Changes from v0.3: all RF removed (no BLE). The radio is disabled in
-firmware and the module's U.FL connector is left unconnected (section 8.1).
-Commissioning is by DIP switches and Modbus only; firmware updates are over
-RS-485 (section 9).
-
-Changes from v0.4: a **USB-C port** is exposed for firmware updates and
-configuration over a serial console (section 9). USB can power the board on
-its own for bench setup (section 7.2). Firmware update over RS-485 becomes
-optional (section 9.5).
-
-Changes from v0.5: firmware update over RS-485 dropped. Firmware is updated
-only through the USB-C port (section 9.3). Modbus has no firmware-update
-function.
-
-## 1. Purpose
-
-A small board that sits beside a Fulham ballast, talks to it over I2C, and
-exposes its ~32 registers as Modbus RTU registers on an RS-485 bus. It also
-handles the ballast's two discrete signals:
-
-| Signal              | Direction          | Meaning                                  |
-|---------------------|--------------------|------------------------------------------|
-| `CTRL_CONNECTED`    | Gateway → ballast  | A controller (Modbus master) is present  |
-| `BALLAST_READY`     | Ballast → gateway  | Ballast is ready                          |
-
-Installation goals:
-
-* No screw-terminal RS-485 wiring: use RJ45 so installers can buy ready-made
-  patch cables.
-* Two RJ45 jacks per unit so units daisy-chain without tees.
-* Modbus address, baud rate and framing set with DIP switches.
-* No RF. Configuration is by DIP switches, over Modbus, or from a laptop on
-  the USB-C port. Firmware updates are over USB-C.
+| Interface        | Hardware                                                          |
+|------------------|-------------------------------------------------------------------|
+| Bus              | RS-485, 2 × RJ45 (daisy chain), Modbus standard pinout             |
+| Bus power        | 12–24 V on RJ45 pin 7, common on pin 8                            |
+| Ballast          | I2C + `CTRL_CONNECTED` (out) + `BALLAST_READY` (in), isolated     |
+| Configuration    | 8-pos DIP (address), 4-pos DIP (baud/framing), 2-pos DIP (termination/bias) |
+| Service          | USB-C (device), for firmware loading and a serial console          |
+| Processor        | ESP32-S3-WROOM-1U-N8, radio unused, U.FL unconnected              |
+| RF               | None                                                              |
 
 ## 2. Block diagram
 
@@ -61,17 +32,17 @@ Installation goals:
    | TVS + THVD2450 RS-485   |   +--| Buck -> 3.3 V   |  | LDO    | |
    | (+/-70 V fault prot.)   |      | 0.5 A           |  | 3.3 V  | |
    +--+---------+------------+      +--------+--------+  +--+-----+ |
-      |         | RX/TX/DE(RTS)              |              |       |
+      |         | RX/TX/DE                   |              |       |
   [DIP: TERM,   |                      ideal diode     ideal diode  |
    BIAS]        |                            +------+-------+       |
                 |                                   | 3V3           |
    +------------+-----------------------------------+--+            |
    |  ESP32-S3-WROOM-1U (3.3 V, NOT 5 V tolerant)      |            |
-   |  UART1 RS-485 mode     USB-Serial/JTAG (GPIO19/20)|------------+
-   |  I2C0, GPIO            radio disabled, U.FL unused|
+   |  UART1                 USB (GPIO19/20)            |------------+
+   |  I2C0, GPIO            U.FL unconnected           |
    +--+-----------+------------+-----------------------+
-      | I2C       | CTRL_CONN, |  8-pos DIP address, 4-pos DIP baud/framing,
-      | (3.3 V)   | READY      |  LEDs (PWR, BUS, BALLAST)
+      | I2C       | CTRL_CONN, |  8-pos + 4-pos DIP, LEDs
+      | (3.3 V)   | READY      |
    ===+===========+===  isolation barrier (ISO1640 + ISO7721)
       | I2C       |      levels set by ballast VREF (3.3 V or 5 V)
    +--+-----------+----------------+
@@ -81,441 +52,286 @@ Installation goals:
 
 ## 3. RS-485 / RJ45 interface
 
-### 3.1 Pinout — use the Modbus standard RJ45 pinout
+### 3.1 Pinout — Modbus standard RJ45
 
-The *Modbus over Serial Line Specification V1.02* already defines an RJ45
-pinout. Using it means the gateway is compatible with off-the-shelf Modbus
-RJ45 devices, gateways and cables.
+The *Modbus over Serial Line Specification V1.02* defines an RJ45 pinout.
+Using it keeps the gateway compatible with other Modbus RJ45 equipment.
 
 | RJ45 pin | Signal | Notes                                                |
 |---------:|--------|------------------------------------------------------|
-| 1        | —      | Not connected                                        |
-| 2        | —      | Not connected                                        |
-| 3        | PMC    | Optional, not used (leave NC)                        |
+| 1, 2, 6  | —      | Not connected                                        |
+| 3        | PMC    | Optional in the spec, not used (NC)                  |
 | 4        | D1     | "B / +" line → transceiver **A** (non-inverting) pin |
 | 5        | D0     | "A / −" line → transceiver **B** (inverting) pin     |
-| 6        | —      | Not connected                                        |
-| 7        | VP     | Bus power, 12–24 V (powers the gateway, section 7)   |
-| 8        | COM    | Signal / power common                                |
+| 7        | VP     | Bus power 12–24 V                                    |
+| 8        | COM    | Signal and power common                              |
 | Shell    | Shield | To chassis via 1 nF/2 kV ‖ 1 MΩ                       |
 
-Why this works well with standard patch cables:
+* Pins 4/5 are one twisted pair (blue); pins 7/8 another (brown).
+* T568A and T568B differ only on pins 1, 2, 3 and 6, so **any
+  straight-through Cat5e/Cat6 patch cable works**. 10/100 crossover cables
+  also work. *Gigabit* crossover cables swap 4/5 with 7/8 and must not be
+  used (the transceiver's ±70 V rating survives it).
+* Modbus D1 is the "+" line and goes to the pin most transceiver datasheets
+  call **A**. Get this right once on the PCB and installers can't get it
+  wrong.
 
-* Pins 4/5 are one twisted pair (blue) and pins 7/8 are another (brown).
-  The data lines get a true twisted pair and VP/COM get their own pair.
-* T568A and T568B differ only on pins 1, 2, 3 and 6, so **any straight-through
-  Cat5e/Cat6 patch cable works**, whatever standard it was made to.
-* 10/100 crossover cables also only swap 1/2/3/6 and still work. *Gigabit*
-  crossover cables swap 4/5 with 7/8 and **will not work** (and would put
-  bus power on the data lines — the transceiver's ±70 V rating survives
-  this). The install guide should say "straight-through patch cable only".
-* Note the Modbus naming trap: Modbus D1 is the "+" line, which goes to the
-  pin most transceiver datasheets call **A**. This is the most common RS-485
-  wiring mistake. Using RJ45 removes it from the installer's hands.
+### 3.2 Jacks and daisy chain
 
-### 3.2 Two jacks, daisy chain
+* Two shielded jacks wired in parallel pin for pin (4, 5, 7, 8, shield).
+  The stub to the transceiver is a few mm, so the chain is electrically a
+  true daisy chain.
+* Part: 2×1 ganged RJ45 with LEDs (e.g. Amphenol RJHSE-538x-02 family) or two
+  single shielded jacks with LEDs. No magnetics (these are not Ethernet
+  jacks).
+* Pins 7/8 carry the whole chain's power current through the board. Size the
+  jack-to-jack copper for ≥ 1.5 A.
+* Label "MODBUS — NOT ETHERNET". Coloured jacks or an overlay help.
 
-* Both jacks are wired in parallel, pin for pin (4, 5, 7, 8 and shield). The
-  on-board stub to the transceiver is a few mm, so it is electrically a
-  daisy chain, not a star.
-* Size the pin 7/8 traces and jack-to-jack path for the whole chain's power
-  current passing through (≥ 1.5 A), not just this unit's load.
-* Suggested part: a 2×1 ganged RJ45 jack with LEDs (e.g. Amphenol
-  RJHSE-538x-02 family) or two single shielded jacks. Use the jack LEDs for
-  status (section 10) so no extra light pipes are needed.
-* Label the jacks **"MODBUS — NOT ETHERNET"**. Colored (non-black) jacks or
-  a colored overlay help prevent someone plugging into a LAN switch.
+### 3.3 Termination and bias (SW3, 2-pos DIP)
 
-### 3.3 Termination and biasing
+| Switch     | Function                                                                      | Default |
+|------------|-------------------------------------------------------------------------------|---------|
+| SW3-1 TERM | 120 Ω across D1–D0 (ends of chain only)                                       | OFF     |
+| SW3-2 BIAS | D1 pull-up to 3.3 V, D0 pull-down to COM (one node per bus only; Modbus spec gives 450–650 Ω at 5 V, rescale for 3.3 V) | OFF |
 
-Termination must be on only at the two physical ends of the chain, so it is
-switch-selectable:
-
-| Switch | Function                                                                                  | Default |
-|--------|-------------------------------------------------------------------------------------------|---------|
-| TERM   | 120 Ω across D1–D0                                                                        | OFF     |
-| BIAS   | Fail-safe bias: D1 pull-up, D0 pull-down (one node only; Modbus spec gives 450–650 Ω at 5 V, rescale for 3.3 V) | OFF |
-
-These are separate slide switches (2-pos DIP) so they carry bus signals
-directly and are independent of the firmware. The transceiver has built-in
-receiver fail-safe, so BIAS normally stays OFF unless the master does not
-provide bias.
+Pure hardware: the switch contacts sit directly in the bus lines. Currents
+are signal level, so any standard DIP switch is fine.
 
 ### 3.4 Transceiver and protection
 
-* **TI THVD2450** (or THVD2410 for slower slew) — 3–5.5 V supply, 1/8 unit
-  load, and **±70 V bus fault protection**. The fault protection matters
-  because an RJ45 can be plugged into PoE equipment: 802.3 Mode B PoE puts up
-  to 57 V between the 4/5 and 7/8 pairs. A standard ±12 V-rated transceiver
-  would be destroyed.
-* SM712 asymmetric TVS (−7 V / +12 V) on D1/D0 for surge and ESD.
-* Driver-enable from the ESP32-S3 UART RTS pin in **RS-485 half-duplex
-  mode** (`UART_MODE_RS485_HALF_DUPLEX` in ESP-IDF). The UART hardware drives
-  DE, so turnaround timing does not depend on task scheduling.
+* **TI THVD2450** (THVD2410 if a slower edge rate is preferred): 3–5.5 V,
+  1/8 unit load, receiver fail-safe, **±70 V bus fault protection**. The
+  fault rating covers RJ45 mis-plugging into PoE equipment (up to 57 V
+  between pairs) and a gigabit crossover cable putting VP on the data lines.
+* **SM712** asymmetric TVS (−7 / +12 V) on D1/D0, at the jacks.
+* DE and /RE tied together and driven by one GPIO.
 
-## 4. Configuration DIP switches
+## 4. Configuration switches
 
-One 8-position DIP for the address and one 4-position DIP for the serial
-settings. Switches pull ESP32-S3 GPIOs to GND and use internal pull-ups, so
-ON = 1. **Do not use strapping pins (GPIO0, 3, 45, 46) for switches**, because
-a switch left ON could change the boot mode. Settings are read at power-up
-and re-read every 100 ms. A change is applied after the switch has been
-stable for 2 s and the bus is idle.
+| Ref | Type      | Function                     | Wiring                           |
+|-----|-----------|------------------------------|----------------------------------|
+| SW1 | 8-pos DIP | Modbus address, binary       | Switch to GND, internal pull-ups |
+| SW2 | 4-pos DIP | 2 bits baud, 2 bits framing  | Switch to GND, internal pull-ups |
+| SW3 | 2-pos DIP | Termination / bias           | In the bus lines (section 3.3)   |
 
-### 4.1 Address (SW1, 8 positions, binary, SW1-1 = LSB)
+* Side- or top-actuated depends on the enclosure **[OPEN]**.
+* Switch inputs avoid the ESP32-S3 strapping pins (section 7.2), so a switch
+  left ON can't change the boot mode.
+* Proposed label legend (all OFF = 19200 8E1, the Modbus default):
 
-| Value   | Meaning                                                      |
-|---------|--------------------------------------------------------------|
-| 0       | Use the software address stored in NVS (default 247); can be set over Modbus |
-| 1–247   | Modbus slave address                                         |
-| 248–255 | Invalid → fall back to software address, BUS LED blinks error |
+| SW2-2 | SW2-1 | Baud   |   | SW2-4 | SW2-3 | Framing |
+|:-----:|:-----:|--------|---|:-----:|:-----:|---------|
+| OFF   | OFF   | 19200  |   | OFF   | OFF   | 8E1     |
+| OFF   | ON    | 9600   |   | OFF   | ON    | 8O1     |
+| ON    | OFF   | 38400  |   | ON    | OFF   | 8N2     |
+| ON    | ON    | 115200 |   | ON    | ON    | 8N1     |
 
-Print a binary/decimal address table on the enclosure label or in the install
-sheet. (Alternative worth considering: two decimal rotary switches give
-addresses 1–99 with no binary arithmetic for the installer.)
+**[OPEN]** Alternative for SW1: two decimal rotary switches (address 1–99),
+easier for installers than binary. Uses the same 8 GPIOs (2 × BCD).
 
-### 4.2 Serial settings (SW2, 4 positions)
+## 5. Ballast interface
 
-All-OFF gives the Modbus-standard default **19200 8E1**.
+### 5.1 Signals
 
-| SW2-2 | SW2-1 | Baud    |   | SW2-4 | SW2-3 | Framing                     |
-|:-----:|:-----:|---------|---|:-----:|:-----:|-----------------------------|
-| OFF   | OFF   | 19200   |   | OFF   | OFF   | 8E1 (Modbus default)        |
-| OFF   | ON    | 9600    |   | OFF   | ON    | 8O1                         |
-| ON    | OFF   | 38400   |   | ON    | OFF   | 8N2 (Modbus "no parity")    |
-| ON    | ON    | 115200  |   | ON    | ON    | 8N1 (common, non-standard)  |
+| Signal           | Direction         | Hardware path                                      |
+|------------------|-------------------|----------------------------------------------------|
+| SDA, SCL         | Bidirectional     | ISO1640 isolated I2C                               |
+| `CTRL_CONNECTED` | Gateway → ballast | ISO7721 channel 1                                  |
+| `BALLAST_READY`  | Ballast → gateway | ISO7721 channel 2                                  |
+| VREF             | Ballast → gateway | Powers isolator side 2 (3–5.5 V)                   |
+| GND              | —                 | Ballast-side ground (isolated from bus/USB ground) |
 
-DIP switches always win over software settings when they are non-zero, so an
-installer can always recover a unit by setting the switches.
+### 5.2 Isolation and level translation
 
-## 5. Modbus register map
+* The ESP32-S3 is **not 5 V tolerant** (abs. max 3.6 V). The ballast side
+  may be 5 V logic.
+* **ISO1640** (I2C) and **ISO7721** (dual channel, one each direction):
+  side 1 at 3.3 V from the gateway, side 2 from ballast **VREF**. Each gives
+  galvanic isolation and level translation in one part.
+* The isolation keeps ballast/mains-referenced grounds off the RS-485 bus,
+  which is shared by every gateway on the chain.
+* I2C pull-ups on both sides: side 1 to 3.3 V, side 2 to VREF (values per the
+  ISO1640 datasheet and cable capacitance; start at 2.2 kΩ).
+* `CTRL_CONNECTED` leaves the ISO7721 as a push-pull output at VREF levels.
+  If the ballast input needs open-drain, add a small N-MOSFET **[OPEN]**.
+* `CTRL_CONNECTED` must be inactive while the ESP32-S3 is in reset: the
+  ISO7721 default-output option and/or a pull resistor on the GPIO set this
+  once the ballast's active level is known **[OPEN]**.
+* **[OPEN]** If the ballast connector has no VREF, add a 1 W isolated DC-DC
+  (3.3 V → 5 V or 3.3 V) to power side 2.
 
-Supported function codes: 01, 02, 03, 04, 05, 06, 16 and 43/14 (device
-identification). Addresses below are 0-based protocol addresses (add
-40001 / 30001 / 10001 / 00001 for the traditional notation).
+### 5.3 Protection and cabling
 
-### 5.1 Ballast mirror
+* ESD array (e.g. TPD4E05U06) on SDA, SCL and the two discrete lines, ballast
+  side, at the connector.
+* Optional series resistors (33–100 Ω) on each line for ringing/ESD.
+* Keep the gateway-to-ballast cable short (< ~0.5 m): I2C is not a field bus.
+* **[OPEN]** Connector type and pinout to match the Fulham side.
 
-| Table              | Address | Content                                                 |
-|--------------------|---------|---------------------------------------------------------|
-| Holding registers  | 0–31    | Ballast registers 0x00–0x1F, read/write                  |
-| Input registers    | 0–31    | Same values, read-only (for masters that prefer IRs)    |
+## 6. Power
 
-* **Reads** are served from a RAM cache. The firmware polls the whole
-  ballast register block every 100 ms (configurable). This keeps Modbus
-  response time short and independent of I2C timing.
-* **Writes** (FC06/FC16) are written through to the ballast over I2C, read
-  back to confirm, and then the cache is updated. The Modbus reply is sent
-  only after the I2C write completes.
-* Writes to registers the ballast defines as read-only return exception
-  **02 (Illegal Data Address)**. Out-of-range values return **03**.
-* If the ballast does not answer on I2C, or the cache is older than 2 s, the
-  gateway returns exception **0x0B (Gateway Target Device Failed to
-  Respond)**. This is the exception Modbus defines for this case, so SCADA
-  systems show the fault correctly instead of reading stale data.
-* **[OPEN]** Ballast register width (8 or 16 bit). If 8-bit, the value is in
-  the low byte and the high byte reads 0.
+### 6.1 Bus power input (VP)
 
-### 5.2 Gateway status (input registers)
+* Reverse-polarity protection (P-MOSFET or Schottky), PTC fuse (~500 mA
+  hold), TVS **SMBJ33A** on VP–COM, input bulk capacitor.
+* Wide-input buck to 3.3 V, ≥ 500 mA (e.g. TI **LMR36506**, 60 V / 0.6 A, or
+  similar). Espressif recommends ≥ 500 mA supply capability for the module.
+* Divider from VP to an ADC1 pin for supply monitoring.
 
-| Address | Content                                                                  |
-|---------|--------------------------------------------------------------------------|
-| 100     | Status bits: b0 ballast ready, b1 CTRL_CONNECTED state, b2 I2C OK, b3 cache stale, b4 DIP change pending, b5 DIP address invalid, b6–b7 reserved |
-| 101     | I2C error count (wraps)                                                  |
-| 102     | Milliseconds since last good ballast poll (saturates at 65535)           |
-| 103     | Modbus CRC/framing error count                                           |
-| 104     | Firmware version (major << 8 \| minor)                                   |
-| 105     | Active Modbus address                                                     |
-| 106     | Active baud code / framing code (from DIP or software)                   |
-| 107–109 | Factory MAC address from eFuse (48 bits) — used as the unit serial number |
-| 110     | Supply voltage at VP, in 0.1 V (from ESP32-S3 ADC via divider)           |
+### 6.2 USB power input
 
-### 5.3 Gateway configuration (holding registers, stored in NVS)
+* VBUS (5 V) → 3.3 V LDO (e.g. **TLV75733P**, 1 A).
+* Buck output and LDO output each feed the 3.3 V rail through an ideal diode
+  (**LM66100** × 2). The board runs from USB alone (bench), bus alone, or
+  both, and neither source can back-feed the other.
+* Divider from VBUS to a GPIO for USB-present detection.
 
-| Address | Content                                                              | Default |
-|---------|----------------------------------------------------------------------|---------|
-| 200     | Software Modbus address (used when DIP address = 0)                  | 247     |
-| 201     | Controller timeout, seconds (0 = CTRL_CONNECTED always on)           | 10      |
-| 202     | Ballast poll interval, ms                                             | 100     |
-| 203     | Reserved                                                             | —       |
-| 204     | Write 0xA5A5 to save 200–202 to NVS; 0x5A5A to reboot | — |
+### 6.3 3.3 V loads (estimates, confirm on prototype)
 
-### 5.4 Discrete inputs and coils
+| Load                       | Typical                                        |
+|----------------------------|------------------------------------------------|
+| ESP32-S3 module, radio off | 25–40 mA                                       |
+| THVD2450                   | ~1 mA idle, more when driving a terminated bus |
+| ISO1640 + ISO7721 side 1   | ~5–8 mA                                        |
+| LEDs                       | 2–5 mA each                                    |
+| **Total**                  | **~50–70 mA**                                  |
 
-| Table           | Address | Content                                                    |
-|-----------------|---------|------------------------------------------------------------|
-| Discrete inputs | 0       | BALLAST_READY                                               |
-| Discrete inputs | 1       | CTRL_CONNECTED output state                                 |
-| Coils           | 0       | Force CTRL_CONNECTED on (overrides the automatic behavior) |
-| Coils           | 1       | Identify: blink all LEDs for 30 s (find a unit in a ceiling) |
-
-## 6. Ballast-side signals
-
-### 6.1 CTRL_CONNECTED (gateway → ballast)
-
-Asserted when the gateway has received a valid Modbus frame **addressed to
-it** within the controller timeout (register 201, default 10 s). It drops if
-the master stops polling, so the ballast can fall back to its standalone
-behavior. Coil 0 can force it on. The ESP32-S3 drives this pin low during
-reset and boot, so the ballast sees "no controller" until firmware is
-running — choose a GPIO with no boot-time glitch (not a strapping pin, not
-GPIO19/20 USB).
-
-### 6.2 BALLAST_READY (ballast → gateway)
-
-Read on a GPIO, debounced (20 ms), reported in discrete input 0 and status
-bit b0. While the ballast is not ready, the gateway skips I2C polling and
-returns exception 0x0B for ballast registers.
-
-### 6.3 Voltage levels — ESP32-S3 is **not** 5 V tolerant
-
-The ESP32-S3 GPIOs have an absolute maximum of VDD + 0.3 V (3.6 V). The
-ballast side may be 5 V logic, so the ESP32 must never see ballast signals
-directly.
-
-The isolation barrier in section 7 solves this at no extra cost: the
-**ISO1640** (I2C) and **ISO7721** (2 discrete channels) each run side 1 at
-3.3 V from the gateway and side 2 from the ballast's **VREF**, anywhere from
-3 V to 5.5 V. Each isolator translates the levels, and the ballast's I2C
-pull-ups go to VREF.
-
-If isolation is dropped (not recommended), the replacements are:
-
-* I2C: **TCA9406** or **PCA9306** bidirectional translator.
-* BALLAST_READY: **SN74LVC1G17** buffer at 3.3 V (input tolerates 5.5 V).
-* CTRL_CONNECTED: **SN74AHCT1G125** at VREF if the ballast needs a 5 V
-  high; a direct 3.3 V drive works only if the ballast's VIH ≤ ~2.3 V.
-
-### 6.4 I2C electrical
-
-* 100 kHz standard mode. 32 registers at 100 kHz is about 4 ms per full poll.
-* Keep the gateway-to-ballast cable short (under ~0.5 m). I2C is not meant
-  for long cables. That is why the gateway sits at the ballast and the long
-  run is RS-485.
-* ESD diodes (e.g. TPD4E05) on SDA, SCL and the two discrete lines, ballast
-  side.
-* Firmware recovers a stuck bus by clocking SCL 9 times and sending STOP
-  before reinitialising the driver.
-
-## 7. Power and isolation
-
-With the radio never enabled, the ESP32-S3 draws roughly 25–40 mA at 3.3 V
-with the CPU at 80 MHz (enough for this job), with no large transmit peaks.
-This is an estimate to confirm on the prototype. It is still more than a
-ballast aux output may provide, so the recommended scheme stays:
-
-**Bus-powered gateway, isolated ballast side.**
-
-* A PSU at the Modbus master (or anywhere on the chain) puts 12–24 V on RJ45
-  pin 7 (VP) / pin 8 (COM). Each gateway takes power from the bus.
-* Input: reverse-polarity protection, PTC fuse (~500 mA hold), TVS (SMBJ33A),
-  then a wide-input buck regulator to 3.3 V, ≥ 500 mA (e.g. TI LMR36506,
-  60 V / 0.6 A, or similar). Espressif recommends a supply able to deliver
-  ≥ 500 mA to the module; add ~22 µF bulk on 3.3 V.
-* The buck output is ORed with the USB supply (section 7.2).
-* The bus (D1/D0, VP, COM) is one SELV domain shared by all gateways and the
-  PSU, so the RS-485 transceiver does not need isolation.
-* Each gateway isolates itself from its ballast with **ISO1640 + ISO7721**,
-  side 2 powered from ballast VREF. This keeps ballast/mains-referenced
-  grounds off the bus, and does the 3.3 V ↔ 5 V translation (section 6.3).
-
-**[OPEN]** Does the ballast connector provide VREF (a few mA at 3–5.5 V for
-the isolators' ballast side)? If not, add a small isolated DC-DC
-(e.g. 1 W, 3.3 V → 5 V) to power side 2.
-
-### 7.1 Power budget for a daisy chain
+### 6.4 Chain power budget
 
 Pins 7 and 8 are single 24 AWG conductors (≈ 0.084 Ω/m each, 0.17 Ω/m loop).
+At ~70 mA × 3.3 V ÷ 85 % ≈ 0.27 W per node:
 
-| Avg per node at 24 V | 32 nodes | Drop over 100 m, all load at far end |
-|----------------------|----------|--------------------------------------|
-| ~0.15 W (6 mA)       | ~0.2 A   | ~3.4 V                               |
+| Supply | Per node | 32 nodes | Drop over 100 m, all load at far end   |
+|--------|----------|----------|----------------------------------------|
+| 24 V   | ~11 mA   | ~0.36 A  | ~6 V                                   |
+| 12 V   | ~23 mA   | ~0.73 A  | ~12 V — too much; shorter chains only  |
 
-With a 24 V supply and a buck that runs down to ~6 V there is a large margin,
-so long chains can be powered from one supply. A 12 V supply also works for
-shorter chains. Confirm these numbers on the prototype.
+24 V is recommended. Longer chains can use a second injection point.
 
-### 7.2 USB power
+### 6.5 USB ground
 
-* USB VBUS (5 V) → small 3.3 V LDO (e.g. TLV75733P, 1 A). Its output and the
-  buck output each feed the 3.3 V rail through an ideal diode
-  (**LM66100**, ~tens of mV drop at this current).
-* Result: the board runs from USB alone (bench configuration or updating a
-  unit before installation), from the bus alone, or from both. Neither source
-  can back-feed the other: USB can't power the RS-485 chain and the board
-  never drives VBUS.
-* The 3.3 V rail powers the ISO1640/ISO7721 gateway side, so USB-only
-  operation can still talk to a connected, powered ballast.
-* A divider from VBUS to a GPIO lets firmware detect that USB is attached.
+USB ground = logic ground = bus COM, so a connected laptop is tied to the bus
+common while plugged in. There is no mains hazard (the ballast side is
+isolated). **[OPEN]** Accept this (service guide: laptop on battery), or add
+a full-speed USB isolator (ADuM3160/ADuM4160) plus isolated supply,
+≈ US$5–8 per board.
 
-### 7.3 USB ground and the bus
+## 7. Processor module — ESP32-S3-WROOM-1U-N8
 
-The USB ground is the gateway's logic ground, which is the bus COM. Plugging
-in a laptop therefore connects the laptop's ground to the RS-485 bus common
-while it's attached. The ballast side stays isolated, so there is no mains
-hazard, but a laptop on an earthed charger can inject noise or ground
-current into the bus during service.
+### 7.1 Module
 
-* Default: accept this, and recommend in the service guide that laptops run
-  on battery when connected to an installed unit.
-* **[OPEN]** If that isn't acceptable, add a full-speed USB isolator (e.g.
-  ADuM3160/ADuM4160; the ESP32-S3 USB is 12 Mb/s full-speed, which these
-  support) plus a small isolated supply. This adds roughly US$5–8 per board.
+* ESP32-S3-WROOM-1U-N8: 8 MB quad flash, no PSRAM. Avoid octal-PSRAM
+  variants (e.g. -N8R8): they use GPIO35–37.
+* U.FL connector left unconnected; no antenna. The product has no RF
+  function, and no antenna keep-out is needed, so the module can sit
+  anywhere on the board.
+* EN: 10 kΩ pull-up + 1 µF to GND (Espressif reset RC), plus a test pad.
+* GPIO0 (BOOT): 10 kΩ pull-up and a test pad; no external button.
+* Decoupling per Espressif hardware design guidelines (10 µF + 0.1 µF at
+  the 3V3 pin).
+* **[OPEN]** Temperature: check the module's ambient rating against the
+  in-fixture temperature.
+* Regulatory: with no radio function the product should be tested as an
+  unintentional radiator (e.g. FCC Part 15B, CE EMC). Confirm with the lab.
 
-## 8. MCU — ESP32-S3-WROOM-1U
+### 7.2 GPIO allocation (proposed)
 
-**ESP32-S3-WROOM-1U-N8** (8 MB flash, no PSRAM needed), used purely as a
-microcontroller module. The radio is never enabled.
+| Function                  | GPIO                        | Notes                                   |
+|---------------------------|-----------------------------|-----------------------------------------|
+| RS-485 TX / RX / DE       | 17 / 18 / 16                | UART1 (any pins via GPIO matrix)        |
+| I2C SDA / SCL             | 8 / 9                       | To ISO1640 side 1                       |
+| CTRL_CONNECTED out        | 10                          | To ISO7721; pull resistor sets reset state |
+| BALLAST_READY in          | 11                          | From ISO7721                            |
+| SW1 address bits 1–8      | 4, 5, 6, 7, 12, 13, 14, 15  | Internal pull-ups                       |
+| SW2 bits 1–4              | 21, 38, 39, 40              | Internal pull-ups                       |
+| LED PWR / BUS             | 48 / 47                     | Jack LEDs                               |
+| LED BALLAST green / red   | 42 / 41                     | Bi-colour LED                           |
+| VP sense                  | 1 (ADC1_CH0)                | Divider, e.g. 100 k / 10 k              |
+| VBUS sense                | 2                           | Divider, e.g. 10 k / 20 k               |
+| USB D− / D+               | 19 / 20                     | Fixed USB pins                          |
+| UART0 TX / RX             | 43 / 44                     | Test pads only (bring-up)               |
+| Strapping                 | 0, 3, 45, 46                | Not used for I/O; GPIO0 → BOOT pad      |
+| Spare                     | 35, 36, 37                  | Free on -N8 (no octal PSRAM)            |
 
-* **UART1** in RS-485 half-duplex mode: RTS drives the transceiver DE,
-  and the hardware RX timeout (`uart_set_rx_timeout`, in character times)
-  detects the Modbus 3.5-character end of frame.
-* **I2C0** to the ISO1640.
-* Plenty of GPIO for 12 DIP lines, 2 ballast signals, 3 LEDs and a VP-sense
-  ADC input, avoiding strapping pins (GPIO0, 3, 45, 46) and USB (GPIO19/20).
-* **NVS** (flash key/value store) for configuration.
-* Task watchdog plus interrupt watchdog enabled.
-* Firmware: **ESP-IDF** with Espressif's **esp-modbus** component (Modbus
-  RTU slave). The Wi-Fi and Bluetooth components are excluded from the build,
-  so no firmware path can turn the radio on (this also saves flash and RAM).
-* **USB**: the native USB pins (GPIO19/20) go to the external USB-C port
-  (section 9). The built-in USB-Serial/JTAG peripheral gives a serial port
-  and flashing with no USB-UART chip. BOOT (GPIO0) and EN are on internal
-  test pads only, for recovery.
-* **Temperature [OPEN]**: luminaire interiors run hot. Check the ambient
-  rating of the chosen WROOM-1U variant against the measured in-fixture
-  temperature; Espressif offers module variants with different temperature
-  grades.
+## 8. USB-C port
 
-### 8.1 RF: none
+* USB 2.0 Type-C receptacle, 16-pin (e.g. GCT USB4105), device only:
+  **5.1 kΩ pull-downs on CC1 and CC2** so C-to-C cables provide VBUS.
+  No USB-PD.
+* D+/D− from both orientations joined; 90 Ω differential routing to
+  GPIO19/20, following Espressif's USB layout guidance.
+* **USBLC6-2SC6** (or similar) on D+, D−, VBUS at the connector.
+* Shell to chassis via the same RC as the RJ45 shields.
+* Reachable without removing the gateway, with a dust plug. Exact position
+  depends on the enclosure **[OPEN]**.
 
-* The module's U.FL connector is left unconnected and no antenna is fitted.
-  With the radio never enabled, an unterminated U.FL is harmless.
-* No antenna keep-out or RF layout rules apply; the module can sit anywhere
-  on the board.
-* Regulatory: with the radio never enabled, the product should be assessed
-  as an unintentional radiator (e.g. FCC Part 15 Subpart B, CE EMC) rather
-  than a radio device. Confirm with the compliance lab, and be ready to show
-  that the shipped firmware cannot enable the radio.
-* Because the RF section is unused, a chip-down ESP32-S3 or a non-radio MCU
-  would do the same job for less. The module is kept for now as specified.
+## 9. Indicators
 
-## 9. USB-C: firmware update and serial configuration
+| LED     | Location                                 | Driven by       |
+|---------|------------------------------------------|-----------------|
+| PWR     | RJ45 jack LED (green)                    | GPIO48, ~2 mA   |
+| BUS     | RJ45 jack LED (yellow)                   | GPIO47, ~2 mA   |
+| BALLAST | Bi-colour green/red, near ballast connector | GPIO41/42    |
 
-### 9.1 Hardware
+ESP32-S3 GPIOs drive these directly at 2–5 mA through series resistors.
 
-* USB 2.0 Type-C receptacle (16-pin, e.g. GCT USB4105). The board is a USB
-  device only: **5.1 kΩ pull-downs on CC1 and CC2** so C-to-C cables and
-  chargers provide VBUS. No USB-PD.
-* D+/D− from both connector orientations tied together and routed as a
-  90 Ω differential pair to GPIO19/20, following Espressif's hardware design
-  guidelines for the USB pins.
-* ESD/TVS on D+, D− and VBUS (e.g. USBLC6-2SC6), placed at the connector.
-* Mount the connector so it's reachable without removing the gateway: on the
-  enclosure edge next to the DIP switches, with a dust plug.
-  **[OPEN]** Where the port ends up depends on the enclosure and whether the
-  unit is inside the fixture (section 11).
-* The host sees a standard USB CDC serial port (plus a JTAG interface).
-  No driver is needed on current Windows, macOS or Linux.
+## 10. PCB and mechanical
 
-### 9.2 Serial configuration console
+* **4-layer** board recommended: solid ground plane under the module, the
+  USB differential pair, and the RS-485/power input.
+* **Isolation barrier**: no copper on any layer between side 1 and side 2
+  under the ISO1640/ISO7721. Creepage/clearance to suit the ballast-side
+  voltage class **[OPEN]** (if the ballast low-voltage side is SELV, the
+  isolators' basic rating is ample).
+* Protection parts (TVS, ESD) at the connectors, with short, wide returns.
+* RJ45 jacks on one edge; USB-C and DIP switches where reachable after
+  installation; ballast connector on the edge opposite the bus.
+* RJ45 and USB-C shells joined to a chassis pour, bled to ground through
+  1 nF/2 kV ‖ 1 MΩ.
 
-When a terminal opens the USB serial port, the firmware offers a simple
-line-based command console. It covers the same settings as the Modbus
-configuration registers (section 5.3) and uses the same NVS storage, so
-either path can be used.
+## 11. Preliminary key-parts list
 
-| Command                         | Action                                                        |
-|---------------------------------|---------------------------------------------------------------|
-| `status`                        | Firmware version, serial number, active address/baud/framing and their source (DIP or NVS), ballast ready, I2C/Modbus error counters, supply voltage |
-| `get` / `set <name> <value>`    | Read or change `address`, `baud`, `framing`, `ctrl_timeout`, `poll_ms` |
-| `save` / `defaults`             | Save settings to NVS / restore factory settings              |
-| `ballast dump`                  | Print all 32 ballast registers                                |
-| `ballast read <reg>` / `write <reg> <val>` | Single ballast register access (same rules as Modbus writes) |
-| `identify`                      | Blink LEDs (same as coil 1)                                   |
-| `update`                        | Enter firmware-update mode (section 9.3)                      |
-| `reboot`                        | Restart                                                       |
+| Function             | Part (proposed)                                   | Qty |
+|----------------------|---------------------------------------------------|-----|
+| Processor module     | ESP32-S3-WROOM-1U-N8                              | 1   |
+| RS-485 transceiver   | TI THVD2450                                       | 1   |
+| Bus TVS              | SM712                                             | 1   |
+| RJ45 jacks           | Shielded, with LEDs, no magnetics (2×1 or 2 single) | 1–2 |
+| I2C isolator         | TI ISO1640                                        | 1   |
+| Digital isolator     | TI ISO7721 (1 forward / 1 reverse)                | 1   |
+| Buck regulator       | TI LMR36506 (or equivalent)                       | 1   |
+| USB LDO              | TI TLV75733P                                      | 1   |
+| Ideal diodes         | TI LM66100                                        | 2   |
+| Input TVS            | SMBJ33A                                           | 1   |
+| PTC fuse             | ~500 mA hold                                      | 1   |
+| USB-C receptacle     | GCT USB4105 (or equivalent)                       | 1   |
+| USB ESD              | USBLC6-2SC6                                       | 1   |
+| Ballast-side ESD     | TPD4E05U06                                        | 1   |
+| DIP switches         | 8-pos, 4-pos, 2-pos                               | 3   |
+| Ballast connector    | **[OPEN]** match Fulham                           | 1   |
 
-* The DIP-switch rule still applies: non-zero DIP settings override the
-  saved values, and `status` shows which one is in force, so there is never
-  doubt about why a setting isn't taking effect.
-* Add a `--json` output mode so a PC configuration tool can drive the same
-  console later without a second protocol.
-* Modbus keeps running while the console is in use.
-* **[OPEN]** Should configuration changes over USB need a PIN or password?
-  Physical access is already required, so the default proposal is no.
+## 12. Open questions (hardware)
 
-### 9.3 Firmware update over USB
+1. Ballast connector type and pinout.
+2. Does the ballast provide VREF (3–5.5 V, a few mA) for the isolators?
+3. Ballast logic level (3.3 V or 5 V), and drive type/active level of
+   `CTRL_CONNECTED` and `BALLAST_READY` (push-pull/open-drain, pull-ups).
+4. Ballast I2C maximum clock rate and its bus capacitance (sets pull-ups).
+5. Ballast-side voltage class (SELV?) for isolation creepage/clearance.
+6. Bus power: is a 24 V PSU at the master acceptable?
+7. USB ground: non-isolated, or add a USB isolator?
+8. Enclosure: DIN rail, inside the fixture, or surface mount (board outline,
+   switch and USB-C access)?
+9. In-fixture ambient temperature (module and component grades).
+10. Address switch: binary DIP or decimal rotary?
 
-Two paths:
+## 13. Next steps
 
-1. **Field update (normal)**: a small PC tool (or `update` in the console
-   followed by a file transfer) streams the signed image over the USB serial
-   port into the inactive OTA partition (ESP-IDF dual-partition OTA). The
-   gateway keeps serving Modbus during the transfer and reboots only at the
-   end (about 1 s outage). The new image must confirm itself after boot or
-   the bootloader rolls back to the old one. A ~1 MB image takes roughly
-   10–30 s at USB full speed.
-2. **Factory programming and recovery**: `esptool` through the ESP32-S3 ROM
-   bootloader. Over the USB-Serial/JTAG port, esptool can reset the chip into
-   download mode itself, so no BOOT button is needed. This also recovers a
-   unit whose application is damaged.
-
-### 9.4 Security of an exposed port
-
-Anyone with a laptop can reach this port, so production units should have:
-
-* **Secure boot v2**: only firmware signed with your key will run.
-* **Flash encryption** (release mode): firmware and settings can't be read
-  out or altered by direct flash access.
-* **Secure download mode**: the ROM bootloader accepts only a restricted
-  command set, so it can't be used to read flash.
-* JTAG debugging disabled by eFuse in production; the USB serial function
-  stays enabled.
-
-These are one-way eFuse settings, so the signing-key handling and the
-production provisioning procedure need to be defined before the first
-production run. Development boards are left unfused.
-
-## 10. Indicators
-
-| LED                    | Behavior                                                                   |
-|------------------------|----------------------------------------------------------------------------|
-| PWR (green, jack A)    | On = powered; slow blink = invalid DIP address                             |
-| BUS (yellow, jack A/B) | Flash on each frame addressed to this unit; fast blink = CRC errors        |
-| BALLAST (green/red)    | Green = ready and I2C OK; red = I2C failure; off = ballast not ready       |
-| All                    | Blink together = Identify (coil 1 or `identify` command)                   |
-| PWR                    | Double blink every 2 s = USB host connected                                |
-
-## 11. Open questions for Fulham / product
-
-1. Ballast I2C details: 7-bit address, register width (8/16-bit), byte order,
-   auto-increment block reads supported, maximum clock rate.
-2. Which of the ~32 registers are writable, value ranges, and any unlock or
-   write sequence. Are any registers EEPROM-backed (write cycle time, wear)?
-3. Does the ballast connector provide a logic supply (VREF) for the
-   isolators' ballast side?
-4. Logic level (3.3 V or 5 V), active level and drive type of
-   `CTRL_CONNECTED` and `BALLAST_READY`.
-5. Ballast connector type and pinout on the Fulham side.
-6. Bus power: is a 24 V PSU at the master acceptable (section 7)?
-7. In-fixture ambient temperature, for the module's temperature grade.
-8. DIP switches vs. decimal rotary switches for the address (section 4.1).
-9. Enclosure: DIN rail, inside the fixture, or surface mount? This sets the
-   board outline and access to the switches and USB-C port.
-10. USB ground: accept a non-isolated USB port, or add a USB isolator
-    (section 7.3)?
-11. PIN/password for configuration over USB (section 9.2)?
-
-## 12. Next steps
-
-1. Resolve the open questions above (mostly from the Fulham I2C/interface
-   spec).
-2. Schematic capture (KiCad) and BOM costing.
-3. Firmware (ESP-IDF + esp-modbus): Modbus RTU slave, I2C poll/cache, DIP
-   handling, NVS config, USB serial console and USB firmware update. Can be
-   prototyped
-   now on an **ESP32-S3-DevKitC-1U** with a THVD2450 breakout, using a stub
-   ballast register model until hardware is available.
-4. Measure real current draw to confirm the chain power
-   budget in section 7.1.
+1. Get the Fulham interface details (questions 1–5).
+2. Schematic capture (KiCad).
+3. BOM costing and availability check.
+4. PCB layout.
+5. Bench check of the risky parts before layout: ESP32-S3-DevKitC-1U +
+   THVD2450 + ISO1640 against a real ballast, and a power measurement for
+   the chain budget.
